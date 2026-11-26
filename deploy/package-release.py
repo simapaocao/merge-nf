@@ -34,12 +34,12 @@ TEXT_GROUPS = {
     "apps/server": ("package.json",),
     "apps/server/src": (
         "activity.ts", "app.ts", "auth.ts", "backup.ts", "cli.ts", "config.ts", "connection.ts",
-        "connector-routes.ts", "dashboard.ts", "db.ts", "errors.ts", "http-types.ts",
+        "connector-routes.ts", "dashboard.ts", "db.ts", "errors.ts", "gateway.ts", "http-types.ts",
         "instances.ts", "limits.ts", "main.ts", "migrations.ts", "pairing.ts",
         "session-metadata.ts", "static.ts", "sync.ts", "web-routes.ts",
     ),
     "apps/server/test": (
-        "activity.test.ts", "auth-http.test.ts", "dashboard.test.ts", "fixture.ts", "groups.test.ts", "instances.test.ts",
+        "activity.test.ts", "auth-http.test.ts", "dashboard.test.ts", "fixture.ts", "gateway.test.ts", "groups.test.ts", "instances.test.ts",
         "limits.test.ts", "recovery.test.ts", "session-metadata.test.ts", "static.test.ts", "sync.test.ts",
     ),
     "apps/web": ("package.json", "index.html", "tsconfig.json", "vite.config.ts"),

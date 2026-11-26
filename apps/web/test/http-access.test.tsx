@@ -115,4 +115,23 @@ describe('编辑实例：HTTP 原始输入的解决路径', () => {
     expect(html).not.toContain('同一台设备，只修改 IP 或端口');
     expect(html).not.toContain('地址的主机名已改变');
   });
+
+  test('启用同域网关时默认展示一键同域代理表单并自动建议空闲子域名', () => {
+    const html = renderToStaticMarkup(<InstanceEditor
+      gateway={{
+        enabled: true,
+        baseDomain: 'smpc.asia',
+        routes: [
+          { subdomain: 'nf1', hostname: 'nf1.smpc.asia', publicUrl: 'https://nf1.smpc.asia', upstreamUrl: 'https://10.8.0.1:7778', upstreamHostHeader: null, tlsMode: 'pinned', tlsFingerprintSha256: 'a'.repeat(64), tlsSubject: 'CN=nf1', updatedAt: 1 },
+          { subdomain: 'nf3', hostname: 'nf3.smpc.asia', publicUrl: 'https://nf3.smpc.asia', upstreamUrl: 'https://nf3.example.org', upstreamHostHeader: 'nf3.example.org', tlsMode: 'system', tlsFingerprintSha256: null, tlsSubject: null, updatedAt: 1 },
+        ],
+      }}
+      onClose={() => {}}
+      onSave={async () => {}}
+    />);
+    expect(html).toContain('同域代理接入');
+    expect(html).toContain('.smpc.asia');
+    expect(html).toContain('value="nf4"');
+    expect(html).toContain('https://nf4.smpc.asia');
+  });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { SESSION_GROUP_PREVIEW, changesWithInstancesSchema, instanceActivitySchema, instancesSchema, overviewSchema, projectsSchema, routes, sessionGroupsSchema, sessionsSchema, type ChangesWithInstances, type SessionGroup, type SessionStatus } from '@nf-hub/protocol';
+import { SESSION_GROUP_PREVIEW, changesWithInstancesSchema, gatewayStateSchema, instanceActivitySchema, instancesSchema, overviewSchema, projectsSchema, routes, sessionGroupsSchema, sessionsSchema, type ChangesWithInstances, type SessionGroup, type SessionStatus } from '@nf-hub/protocol';
 import { api } from '../lib/api';
 import { ApiError } from '../lib/errors';
 import { privateKey, useAppState } from './useAppState';
@@ -37,6 +37,7 @@ function usePrivateQuery<T>(kind:string,path:string,schema:Schema<T>,enabled=tru
   return {...query,data:view.verified && view.epoch===api.readEpoch && query.isSuccess ? query.data : undefined};
 }
 export function useInstances() {return usePrivateQuery('instances',routes.instances,instancesSchema);}
+export function useGateway() {return usePrivateQuery('gateway',routes.gateway,gatewayStateSchema);}
 export function useOverview() {return usePrivateQuery('overview',routes.overview,overviewSchema);}
 export function useSessions(filters:SessionFilters) {return usePrivateQuery('sessions',sessionsPath(filters),sessionsSchema);}
 /** Tab-bar statistics: per instance, independent of the current list filters. */

@@ -2,7 +2,7 @@ import { CSRF_HEADER, errorResponseSchema, type Auth } from '@nf-hub/protocol';
 import { ApiError } from './errors';
 
 type Schema<T> = { safeParse: (value: unknown) => { success: true; data: T } | { success: false } };
-type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal; headers?: Record<string,string>; allow304?: boolean; readEpoch?: number };
+type Options = { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal; headers?: Record<string,string>; allow304?: boolean; readEpoch?: number };
 
 export class ApiClient {
   private auth: Auth | null = null;

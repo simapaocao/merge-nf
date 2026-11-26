@@ -1,15 +1,56 @@
-import { useState, type FormEvent } from 'react';
-import { createInstanceSchema, normalizeBrowserBaseUrl, updateInstanceSchema, type CreateInstance, type Instance, type UpdateInstance } from '@nf-hub/protocol';
+import { useMemo, useState, type FormEvent } from 'react';
+import {
+  createInstanceSchema, gatewayRouteSchema, gatewaySubdomainSchema, normalizeBrowserBaseUrl,
+  probeTlsResponseSchema, routes, updateInstanceSchema,
+  type CreateInstance, type GatewayRoute, type GatewayState, type Instance, type ProbeTlsResponse, type UpdateInstance,
+} from '@nf-hub/protocol';
+import { api } from '../lib/api';
 import { ErrorBanner, Modal } from './Common';
 import { HttpAccessGuide } from './HttpAccessGuide';
 import { addressChange, httpsFrontSuggestion, isHttpUrl, isLoopbackHttp, urlHostname } from './httpFrontAddress';
 
 const GENERIC_ADDRESS_ERROR = '访问地址必须是无账号、查询参数或片段的独立 HTTPS 地址；NF 主机名不能与中心相同。回环开发可使用不同主机名的 HTTP 地址。';
 
-export function InstanceEditor({ instance, onClose, onSave }: { instance?: Instance; onClose: () => void; onSave: (value: CreateInstance | UpdateInstance) => Promise<void> }) {
+function suggestNextSubdomain(routesList: readonly GatewayRoute[]): string {
+  const used = new Set(routesList.map(r => r.subdomain));
+  for (let i = 3; i < 99; i++) {
+    const cand = `nf${i}`;
+    if (!used.has(cand)) return cand;
+  }
+  return 'nf-new';
+}
+
+function formatFingerprint(hex: string): string {
+  return hex.toUpperCase().match(/.{1,4}/g)?.join(' ') ?? hex;
+}
+
+export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayChange }: {
+  instance?: Instance;
+  gateway?: GatewayState;
+  onClose: () => void;
+  onSave: (value: CreateInstance | UpdateInstance) => Promise<void>;
+  onGatewayChange?: () => Promise<void> | void;
+}) {
+  const gatewayEnabled = !!(gateway?.enabled && gateway.baseDomain);
+  const existingRoute = useMemo(() => {
+    if (!gatewayEnabled || !instance) return null;
+    return gateway.routes.find(r => r.publicUrl === instance.browserBaseUrl) ?? null;
+  }, [gatewayEnabled, gateway, instance]);
+
+  const [mode, setMode] = useState<'gateway' | 'direct'>(() => (
+    gatewayEnabled && (!instance || !!existingRoute) ? 'gateway' : 'direct'
+  ));
   const [alias, setAlias] = useState(instance?.alias ?? '');
   const [group, setGroup] = useState(instance?.group ?? '');
   const [browserBaseUrl, setBrowserBaseUrl] = useState(instance?.browserBaseUrl ?? '');
+  const [subdomain, setSubdomain] = useState(() => existingRoute?.subdomain ?? (gatewayEnabled ? suggestNextSubdomain(gateway.routes) : ''));
+  const [upstreamUrl, setUpstreamUrl] = useState(() => existingRoute?.upstreamUrl ?? '');
+  const [upstreamHostHeader, setUpstreamHostHeader] = useState(() => existingRoute?.upstreamHostHeader ?? '');
+  const [tlsCaPem, setTlsCaPem] = useState('');
+  const [keepExistingCa, setKeepExistingCa] = useState(() => existingRoute?.tlsMode === 'pinned');
+  const [probing, setProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<ProbeTlsResponse | null>(null);
+  const [probeError, setProbeError] = useState('');
   const [color, setColor] = useState(instance?.color ?? '#396B78');
   const [order, setOrder] = useState(String(instance?.order ?? 0));
   const [favorite, setFavorite] = useState(instance?.favorite ?? false);
@@ -17,24 +58,89 @@ export function InstanceEditor({ instance, onClose, onSave }: { instance?: Insta
   const [validation, setValidation] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const change = addressChange(instance?.browserBaseUrl, browserBaseUrl);
-  const httpInput = isHttpUrl(browserBaseUrl);
-  const loopbackHttp = isLoopbackHttp(browserBaseUrl);
+  const normalizedSub = subdomain.trim().toLowerCase();
+  const gatewayPublicUrl = gatewayEnabled && normalizedSub ? `https://${normalizedSub}.${gateway.baseDomain}` : '';
+  const effectiveBrowserUrl = mode === 'gateway' && gatewayEnabled ? gatewayPublicUrl : browserBaseUrl;
+
+  const change = addressChange(instance?.browserBaseUrl, effectiveBrowserUrl);
+  const httpInput = mode === 'direct' && isHttpUrl(browserBaseUrl);
+  const loopbackHttp = mode === 'direct' && isLoopbackHttp(browserBaseUrl);
   const needsFront = httpInput && !loopbackHttp;
   const suggestion = needsFront ? httpsFrontSuggestion(browserBaseUrl) : null;
   const originalHost = instance ? urlHostname(instance.browserBaseUrl) : '';
-  const urlDirty = !!instance && browserBaseUrl.trim() !== instance.browserBaseUrl;
+  const urlDirty = !!instance && effectiveBrowserUrl.trim() !== instance.browserBaseUrl;
+  const upstreamTrim = upstreamUrl.trim();
+  const upstreamIsHttps = /^https:\/\//i.test(upstreamTrim);
+  const upstreamIsHttp = /^http:\/\//i.test(upstreamTrim);
+  const collidingRoute = gatewayEnabled && normalizedSub
+    ? gateway.routes.find(r => r.subdomain === normalizedSub && r.subdomain !== existingRoute?.subdomain)
+    : undefined;
+
+  const probeTls = async () => {
+    setProbeError('');
+    setProbeResult(null);
+    if (!upstreamIsHttps) { setProbeError('请先填写 https:// 开头的上游地址再检测证书。'); return; }
+    setProbing(true);
+    try {
+      const res = await api.request(routes.gatewayProbeTls, probeTlsResponseSchema, {
+        method: 'POST',
+        body: { upstreamUrl: upstreamTrim },
+      });
+      if (!res.data) { setProbeError('未能读取上游证书信息。'); return; }
+      setProbeResult(res.data);
+      if (res.data.trustedBySystem) {
+        setTlsCaPem('');
+        setKeepExistingCa(false);
+      }
+    } catch {
+      setProbeError('无法连接该 HTTPS 上游或地址被安全策略拦截，请检查 VPN 连通性与端口。');
+    } finally {
+      setProbing(false);
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setError(null); setValidation('');
+    let finalUrl = browserBaseUrl.trim();
+
+    if (mode === 'gateway' && gatewayEnabled) {
+      if (!gatewaySubdomainSchema.safeParse(normalizedSub).success || normalizedSub === 'www') {
+        setValidation('子域名仅支持小写字母、数字和短横线（1–32 位），且不能使用保留名（如 www）。');
+        return;
+      }
+      if (!upstreamIsHttps && !upstreamIsHttp) {
+        setValidation('请填写 http:// 或 https:// 开头的上游 NF 地址（如 https://10.8.0.20:7778 或 https://nf.example.com）。');
+        return;
+      }
+      finalUrl = `https://${normalizedSub}.${gateway.baseDomain}`;
+    }
+
     let normalized: string;
-    try { normalized = normalizeBrowserBaseUrl(browserBaseUrl.trim(), window.location.origin); }
+    try { normalized = normalizeBrowserBaseUrl(finalUrl, window.location.origin); }
     catch { setValidation(needsFront ? '当前地址是 HTTP，浏览器会按混合内容阻止，也不满足这里的 HTTPS 要求。请按下方路径为设备加独立 HTTPS 前置，再填写前置的 HTTPS 地址。' : GENERIC_ADDRESS_ERROR); return; }
     const value = { alias: alias.trim(), group: group.trim(), color, order: Number(order), favorite, browserBaseUrl: normalized };
     const result = (instance ? updateInstanceSchema : createInstanceSchema).safeParse(value);
     if (!result.success) { setValidation('请检查别名、分组、颜色和排序：别名不能为空，名称最多 80 字，排序须为 -1000000 到 1000000 的整数。'); return; }
+
     setBusy(true);
-    try { await onSave(result.data); } catch (reason) { setError(reason); } finally { setBusy(false); }
+    try {
+      if (mode === 'gateway' && gatewayEnabled) {
+        await api.request(routes.gatewayRoute(normalizedSub), gatewayRouteSchema, {
+          method: 'PUT',
+          body: {
+            upstreamUrl: upstreamTrim,
+            ...(upstreamHostHeader.trim() ? { upstreamHostHeader: upstreamHostHeader.trim() } : upstreamHostHeader === '' && existingRoute?.upstreamHostHeader ? { upstreamHostHeader: null } : {}),
+            ...(tlsCaPem.trim() ? { tlsCaPem: tlsCaPem.trim() } : { keepExistingCa }),
+          },
+        });
+        await onGatewayChange?.();
+      }
+      await onSave(result.data);
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return <Modal title={instance ? '编辑实例' : '添加实例'} onClose={onClose} wide><form className="form-stack" onSubmit={submit}>
@@ -43,10 +149,58 @@ export function InstanceEditor({ instance, onClose, onSave }: { instance?: Insta
     {change === 'unchanged' && urlDirty && <div className="notice"><div><strong>同一台设备，只修改基路径</strong>保存后原授权、配对码与发布范围保持不变，不需要重新配对。浏览器会按新地址加载页面，请在原站重新确认嵌入信任。</div></div>}
     {change === 'host' && <div className="notice notice-warning"><div><strong>地址的主机名已改变{originalHost ? `（原为 ${originalHost}）` : ''}</strong>若仍是同一台设备、只换了 IP 或端口：直接保存，原授权与发布范围保持不变，不需要重新配对，保存后在原站重新确认嵌入信任。若换成另一台实际设备：先在连接管理中撤销原授权，再保存并生成新的配对码。调整发布范围或更换中心地址，同样先撤销再重新配对；撤销不会删除原站会话。</div></div>}
     <div className="form-columns"><label>实例别名<input autoComplete="off" placeholder="如：办公电脑" required maxLength={80} value={alias} onChange={event => setAlias(event.target.value)} /></label><label>分组<span className="optional">选填</span><input placeholder="如：开发环境" maxLength={80} value={group} onChange={event => setGroup(event.target.value)} /></label></div>
-    <label>浏览器访问地址<input type="url" placeholder="https://10.8.0.12:8443" required maxLength={2048} value={browserBaseUrl} onChange={event => setBrowserBaseUrl(event.target.value)} autoComplete="url" spellCheck={false} /><small>每台 NF 使用独立 origin，中心与 NF 必须使用不同 hostname，不可仅换端口。工作台使用正式域名（如 www.smpc.asia），设备使用 IP 加端口。支持已有基路径。</small></label>
-    {needsFront && <div className="notice notice-warning" role="alert"><div><strong>HTTP 地址需要独立 HTTPS 前置</strong>原 HTTP 服务保持不变，在设备本机、可信局域网或 VPN 内的网关上另起 HTTPS 前置，然后把前置的 HTTPS 地址填到这里。当前设备 HTTP 为 <code>{browserBaseUrl.trim()}</code>，前置监听 8443 后应填 <code>{suggestion}</code>。不要填原 HTTP 地址，也不要把原端口直接写成 https。<div className="http-suggestion"><button type="button" className="button secondary small" onClick={() => { if (suggestion) setBrowserBaseUrl(suggestion); }}>填入前置 HTTPS 地址</button><span>保存地址不会部署前置，需先按下方步骤运行前置并确认证书可信。</span></div></div></div>}
-    {httpInput && loopbackHttp && <div className="notice"><div><strong>回环 HTTP 仅用于本机开发</strong>其他电脑或手机访问时浏览器会阻止该地址。请改为 HTTPS 入口，或使用下方的 HTTPS 前置方案。</div></div>}
-    <HttpAccessGuide defaultOpen={needsFront} />
+    {gatewayEnabled && <div className="gateway-mode-switch" role="radiogroup" aria-label="接入方式">
+      <button type="button" className={mode === 'gateway' ? 'active' : ''} onClick={() => setMode('gateway')}>同域代理接入（推荐 · 手机 App 免重登）</button>
+      <button type="button" className={mode === 'direct' ? 'active' : ''} onClick={() => setMode('direct')}>直接填写独立 HTTPS 地址</button>
+    </div>}
+    {mode === 'gateway' && gatewayEnabled ? <div className="gateway-box">
+      <label>分配子域名
+        <div className="gateway-sub-field">
+          <input autoComplete="off" spellCheck={false} placeholder="nf4" required maxLength={32} value={subdomain} onChange={event => setSubdomain(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))} />
+          <span>.{gateway.baseDomain}</span>
+        </div>
+        <small>保存后自动分配入口 <code>{gatewayPublicUrl || `https://<子域名>.${gateway.baseDomain}`}</code>，无需改 DNS、Caddy 或重启服务。</small>
+      </label>
+      {collidingRoute && <div className="notice notice-warning">子域名 <code>{collidingRoute.hostname}</code> 已指向 <code>{collidingRoute.upstreamUrl}</code>，保存将覆盖该路由。</div>}
+      <label>上游 NF 地址（支持公信 HTTPS / 自签 HTTPS / 内网 HTTP）
+        <div className="gateway-upstream-row">
+          <input type="url" spellCheck={false} autoComplete="off" placeholder="https://10.8.0.20:7778 或 https://nf.example.com 或 http://10.8.0.20:7778" required maxLength={2048} value={upstreamUrl} onChange={event => { setUpstreamUrl(event.target.value); setProbeResult(null); setProbeError(''); }} />
+          {upstreamIsHttps && <button type="button" className="button secondary small" disabled={probing} onClick={() => { void probeTls(); }}>{probing ? '检测中…' : '检测证书'}</button>}
+        </div>
+        <small>{upstreamIsHttp ? '内网 HTTP 上游将由本机网关转为同域 HTTPS 入口，原设备无需装证书。' : upstreamIsHttps ? '若上游使用公信证书可直接保存；若是自签证书，点「检测证书」核对指纹后一键固定。' : '填写目标 NF 实际监听地址（不要填 *.smpc.asia 自身）。'}</small>
+      </label>
+      {probeError && <div className="notice notice-error" role="alert">{probeError}</div>}
+      {probeResult && <div className={`gateway-tls-card ${probeResult.trustedBySystem ? 'trusted' : 'untrusted'}`}>
+        <div className="gateway-tls-head">
+          <strong>{probeResult.trustedBySystem ? '公信 HTTPS 证书（系统已信任，可直接保存）' : '检测到自签 / 私有 CA 证书'}</strong>
+          {!probeResult.trustedBySystem && <button type="button" className="button primary small" onClick={() => { setTlsCaPem(probeResult.pem); setKeepExistingCa(false); }}>{tlsCaPem === probeResult.pem ? '已选定固定' : '信任并固定此证书'}</button>}
+        </div>
+        <div className="gateway-tls-meta">
+          <span>主题：{probeResult.subject || '—'}</span>
+          <span>签发者：{probeResult.issuer || '—'}</span>
+          <span>到期：{probeResult.validTo}</span>
+          <code className="gateway-fingerprint">SHA-256: {formatFingerprint(probeResult.fingerprintSha256)}</code>
+        </div>
+      </div>}
+      {upstreamIsHttps && !tlsCaPem && keepExistingCa && existingRoute?.tlsFingerprintSha256 && <div className="notice"><div><strong>当前已固定上游 CA 证书</strong><code>SHA-256: {formatFingerprint(existingRoute.tlsFingerprintSha256)}</code>（不重新检测将保持现有固定证书）。</div></div>}
+      {upstreamIsHttps && tlsCaPem && <div className="notice"><div><strong>已准备固定上游 CA 证书</strong>保存后将严格按该证书校验上游 TLS（不跳过校验）。<button type="button" className="text-button" onClick={() => { setTlsCaPem(''); setKeepExistingCa(false); }}>改用系统公信证书</button></div></div>}
+      <details className="gateway-advanced">
+        <summary>高级选项（自签 CA PEM 手动粘贴 / 自定义上游 Host 头）</summary>
+        <div className="gateway-advanced-body">
+          <label>上游 Host 请求头<span className="optional">留空自动处理</span>
+            <input spellCheck={false} autoComplete="off" placeholder="公网域名反代可填目标域名，内网 IP 留空即可" maxLength={255} value={upstreamHostHeader} onChange={event => setUpstreamHostHeader(event.target.value)} />
+          </label>
+          {upstreamIsHttps && <label>手动粘贴上游 CA 根证书 PEM<span className="optional">选填</span>
+            <textarea rows={4} spellCheck={false} placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----" value={tlsCaPem} onChange={event => { setTlsCaPem(event.target.value); if (event.target.value.trim()) setKeepExistingCa(false); }} />
+          </label>}
+        </div>
+      </details>
+    </div> : <>
+      <label>浏览器访问地址<input type="url" placeholder="https://10.8.0.12:8443" required maxLength={2048} value={browserBaseUrl} onChange={event => setBrowserBaseUrl(event.target.value)} autoComplete="url" spellCheck={false} /><small>每台 NF 使用独立 origin，中心与 NF 必须使用不同 hostname，不可仅换端口。工作台使用正式域名（如 www.smpc.asia），设备使用 IP 加端口。支持已有基路径。</small></label>
+      {needsFront && <div className="notice notice-warning" role="alert"><div><strong>HTTP 地址需要独立 HTTPS 前置</strong>原 HTTP 服务保持不变，在设备本机、可信局域网或 VPN 内的网关上另起 HTTPS 前置，然后把前置的 HTTPS 地址填到这里。当前设备 HTTP 为 <code>{browserBaseUrl.trim()}</code>，前置监听 8443 后应填 <code>{suggestion}</code>。不要填原 HTTP 地址，也不要把原端口直接写成 https。<div className="http-suggestion"><button type="button" className="button secondary small" onClick={() => { if (suggestion) setBrowserBaseUrl(suggestion); }}>填入前置 HTTPS 地址</button><span>保存地址不会部署前置，需先按下方步骤运行前置并确认证书可信。</span></div></div></div>}
+      {httpInput && loopbackHttp && <div className="notice"><div><strong>回环 HTTP 仅用于本机开发</strong>其他电脑或手机访问时浏览器会阻止该地址。请改为 HTTPS 入口，或使用下方的 HTTPS 前置方案。</div></div>}
+      <HttpAccessGuide defaultOpen={needsFront} />
+    </>}
     <div className="form-columns"><label>标识颜色<div className="color-field"><input type="color" value={color} onChange={event => setColor(event.target.value)} /><span>{color.toUpperCase()}</span></div></label><label>排序<input type="number" min={-1000000} max={1000000} step={1} required value={order} onChange={event => setOrder(event.target.value)} /><small>数字越小越靠前，收藏优先。</small></label></div>
     <label className="check-label"><input type="checkbox" checked={favorite} onChange={event => setFavorite(event.target.checked)} />收藏此实例</label>
     {validation && <div className="notice notice-error" role="alert">{validation}</div>}<ErrorBanner error={error} />

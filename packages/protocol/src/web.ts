@@ -104,3 +104,45 @@ export const sessionGroupsQuerySchema = z.strictObject({
   previewSize: z.coerce.number().int().min(1).max(LIMITS.pageSize).default(SESSION_GROUP_PREVIEW),
 }).refine(f => !(f.standalone && f.projectId) && (!f.projectId || !!f.instanceId));
 export type SessionGroupsQuery = z.infer<typeof sessionGroupsQuerySchema>;
+
+/** Optional same-site subdomain gateway management contracts (additive, opt-in on server). */
+export const gatewaySubdomainSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/);
+export const gatewayTlsModeSchema = z.enum(['none', 'system', 'pinned']);
+export const gatewayRouteSchema = z.strictObject({
+  subdomain: gatewaySubdomainSchema,
+  hostname: z.string().min(1).max(255),
+  publicUrl: z.string().min(1).max(512),
+  upstreamUrl: z.string().min(1).max(2048),
+  upstreamHostHeader: z.string().min(1).max(255).nullable().default(null),
+  tlsMode: gatewayTlsModeSchema,
+  tlsFingerprintSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().default(null),
+  tlsSubject: z.string().max(512).nullable().default(null),
+  updatedAt: timeSchema,
+});
+export type GatewayRoute = z.infer<typeof gatewayRouteSchema>;
+export const gatewayStateSchema = z.strictObject({
+  enabled: z.boolean(),
+  baseDomain: z.string().nullable(),
+  routes: z.array(gatewayRouteSchema),
+});
+export type GatewayState = z.infer<typeof gatewayStateSchema>;
+export const upsertGatewayRouteSchema = z.strictObject({
+  upstreamUrl: z.string().min(1).max(2048),
+  upstreamHostHeader: z.string().min(1).max(255).nullable().optional(),
+  tlsCaPem: z.string().max(65536).nullable().optional(),
+  keepExistingCa: z.boolean().optional(),
+});
+export type UpsertGatewayRoute = z.input<typeof upsertGatewayRouteSchema>;
+export const probeTlsRequestSchema = z.strictObject({
+  upstreamUrl: z.string().min(1).max(2048),
+});
+export const probeTlsResponseSchema = z.strictObject({
+  trustedBySystem: z.boolean(),
+  subject: z.string().max(512),
+  issuer: z.string().max(512),
+  validTo: z.string().max(128),
+  fingerprintSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  pem: z.string().min(64).max(65536),
+  chainCount: z.number().int().min(1).max(10),
+});
+export type ProbeTlsResponse = z.infer<typeof probeTlsResponseSchema>;

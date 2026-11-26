@@ -20,7 +20,19 @@ export function readConfig(env: Env = process.env) {
   if (!!certFile !== !!keyFile || (devHttp && (certFile || proxyIp)) || (certFile && proxyIp)) throw new Error('Choose direct TLS, trusted TLS proxy or loopback development');
   if (proxyIp && (!isIP(proxyIp) || ['0.0.0.0','::'].includes(proxyIp))) throw new Error('TRUSTED_PROXY_IP must be one immediate proxy peer address');
   if (!certFile && !devHttp && !loopback(bindHost) && !proxyIp) throw new Error('Non-loopback production listener requires direct TLS or a pinned TLS proxy peer');
-  return { publicUrl: url, bindHost, port, devHttp, certFile, keyFile, proxyIp, databasePath: databasePath(env), webDist: resolve(env.WEB_DIST || 'apps/web/dist') };
+  const gatewayPath = env.GATEWAY_CONFIG_PATH?.trim() || '';
+  const gatewayDomain = env.GATEWAY_BASE_DOMAIN?.trim().toLowerCase() || '';
+  const gatewayProbe = env.GATEWAY_PROBE_URL?.trim() || null;
+  if (!!gatewayPath !== !!gatewayDomain) throw new Error('Set both GATEWAY_CONFIG_PATH and GATEWAY_BASE_DOMAIN together');
+  if (gatewayDomain && !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(gatewayDomain)) throw new Error('Invalid GATEWAY_BASE_DOMAIN');
+  if (gatewayProbe) {
+    const parsedProbe = parseHttpBase(gatewayProbe);
+    if (parsedProbe.protocol !== 'http:') throw new Error('GATEWAY_PROBE_URL must be an internal http URL');
+  }
+  const gateway = gatewayPath && gatewayDomain
+    ? { configPath: resolve(gatewayPath), baseDomain: gatewayDomain, probeUrl: gatewayProbe }
+    : null;
+  return { publicUrl: url, bindHost, port, devHttp, certFile, keyFile, proxyIp, databasePath: databasePath(env), webDist: resolve(env.WEB_DIST || 'apps/web/dist'), gateway };
 }
 export type Config = ReturnType<typeof readConfig>;
 export function allowedPeer(config: Config, rawPeer: string | undefined): boolean {

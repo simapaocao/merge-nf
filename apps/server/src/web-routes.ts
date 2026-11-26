@@ -1,8 +1,9 @@
 import { z } from 'zod';
-import { changesQuerySchema, createInstanceSchema, loginSchema, projectsQuerySchema, routes, sessionGroupsQuerySchema, sessionsQuerySchema, updateInstanceSchema } from '@nf-hub/protocol';
+import { changesQuerySchema, createInstanceSchema, loginSchema, probeTlsRequestSchema, projectsQuerySchema, routes, sessionGroupsQuerySchema, sessionsQuerySchema, updateInstanceSchema, upsertGatewayRouteSchema } from '@nf-hub/protocol';
 import { login, logout, renewSession, sessionCookie, verifyCsrf, verifyOrigin, webSession } from './auth';
 import { changes, instanceActivity, overview, projects, sessionGroups, sessions } from './dashboard';
 import { fail, validated } from './errors';
+import { deleteGatewayRoute, probeUpstreamTls, readGatewayState, upsertGatewayRoute } from './gateway';
 import { noBody, queryParams, type Router, type Services } from './http-types';
 import { createInstance, deleteInstance, instanceDto, instanceRecord, listInstances, updateInstance } from './instances';
 import { readJson } from './limits';
@@ -46,6 +47,19 @@ export function webRoutes(app: Router, {db,config,clock,admission}: Services) {
   app.get(routes.instanceActivity,c => { validated(z.strictObject({}),queryParams(c)); return c.json(instanceActivity(db,clock())); });
   app.get(routes.sessionGroups,c => c.json(sessionGroups(db,validated(sessionGroupsQuerySchema,queryParams(c)),clock())));
   app.get(routes.projects,c => c.json(projects(db,validated(projectsQuerySchema,queryParams(c)))));
+  app.get(routes.gateway,c => c.json(readGatewayState(config)));
+  app.put('/api/gateway/routes/:subdomain',async c => {
+    const data = validated(upsertGatewayRouteSchema,await readJson(c.req.raw,131_072));
+    webSession(db,config,c.req.raw,clock());
+    return c.json(upsertGatewayRoute(config,c.req.param('subdomain'),data,clock()));
+  });
+  app.delete('/api/gateway/routes/:subdomain',c => { noBody(c); deleteGatewayRoute(config,c.req.param('subdomain')); return c.body(null,204); });
+  app.post(routes.gatewayProbeTls,async c => {
+    admission.rate('gateway-probe',20,60_000);
+    const data = validated(probeTlsRequestSchema,await readJson(c.req.raw,8192));
+    webSession(db,config,c.req.raw,clock());
+    return c.json(await probeUpstreamTls(config,data.upstreamUrl));
+  });
   app.get(routes.changes,c => {
     const {instances} = validated(changesQuerySchema,queryParams(c));
     const tags = c.req.header('If-None-Match')?.split(',').map(t => t.trim().replace(/^W\//,''));

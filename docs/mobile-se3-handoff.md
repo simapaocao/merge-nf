@@ -19,6 +19,9 @@
    - 为工作台补齐 iOS/Android 桌面全屏 Web App 元信息（`apple-mobile-web-app-capable`、`mobile-web-app-capable`、`apple-mobile-web-app-status-bar-style="default"`、`apple-mobile-web-app-title`），在不改动严格静态资源白名单（`package-release.py` / `static.test.ts`）的前提下支持添加到主屏幕以全屏 App 打开；同步在 `10.8.0.1` 上线 `/apple-touch-icon.png` 及独立只读反代容器 `nf-pwa-bridge`（给 `nf1/nf2/nf12.smpc.asia` 提供各子域名隔离的 AES-256-GCM 30 天 `HttpOnly; Secure; SameSite=Lax` Cookie 持久兜底与 `/api/_nf_pwa_bridge.js` 自动回填，应对 iOS `Web.app` 清理跨源 `iframe` `localStorage` 问题）。
 7. **Commit 7 — `feat(web): compact mobile header and hide tab row by default`**
    - 手机端（`≤720px`）默认收起第二行实例标签栏且收起态完全隐藏（`display: none`，`0px`），在顶栏第一行提供带打开数量角标的一键展开/隐藏按钮（`.mobile-tabs-toggle`），并将顶栏单行高度从 `44px` 压缩至 `38px`（顶部总占用由 `84px` 降至 `38px`）；桌面端保持原样。同步升级 `10.8.0.1` 的 `nf-pwa-bridge`，增加 `/api/_nf_pwa_prefs` 与压缩加密 Cookie `__Host-nf_pwa_prefs`，自动持久化并首屏无闪烁恢复各 NF 的全部「外观与界面」本地设置（`mantine-color-scheme-value`、`narrafork_oled`、`narrafork_plugin_theme`、`narrafork_appearance_sync_v1:*`、`narrafork_background`、`narrafork_lang` 等）。
+8. **Commit 8 — `feat: add optional Web UI dynamic same-site subdomain gateway`**
+   - 新增可选环境变量开关（`GATEWAY_CONFIG_PATH` / `GATEWAY_BASE_DOMAIN` / `GATEWAY_PROBE_URL`，默认关闭，不影响原版安全测试），提供受管理员 Cookie+Origin+CSRF 保护的 `/api/gateway`、`/api/gateway/routes/:subdomain`、`/api/gateway/probe-tls` 接口，内置严格 SSRF 拦截、保留子域名校验与 X.509 CA PEM 指纹校验，原子写入 `routes.json` 供网关 0 秒热加载。
+   - 在「连接管理 → 添加/编辑实例」弹窗内集成「同域代理接入」模式：自动分配空闲子域名、统一支持公信 HTTPS / 自签 HTTPS（一键检测并展示 SHA-256 指纹固定 CA）/ 内网 HTTP 上游，并在配对弹窗提供一键复制 `allowedOrigins` 与连接器 `0.1.4` 下载入口；同步在 `10.8.0.1` 启用阿里云泛解析 `*.smpc.asia → 10.8.0.1`、Caddy 泛站点 `https://*.smpc.asia` 与支持全协议（HTTP/SSE/WebSocket/Cookie/外观）动态热加载的 `nf-pwa-bridge v3`。
 
 后续如需查看本次全部改动，可直接查看 Commit 2（`26e1628`）至 `HEAD`，与前序功能改动（`e6f789e`）完全解耦。
 
