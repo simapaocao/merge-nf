@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Instance } from '@nf-hub/protocol';
 import { ConnectionPathGuide } from '../src/components/ConnectionPathGuide';
 import { HttpAccessGuide } from '../src/components/HttpAccessGuide';
-import { InstanceEditor } from '../src/components/InstanceEditor';
+import { InstanceEditor, parseCaCertificateBytes } from '../src/components/InstanceEditor';
 import { addressChange, httpsFrontSuggestion, isHttpUrl, isLoopbackHttp } from '../src/components/httpFrontAddress';
 import { HTTP_FRONT_FILES } from '../src/lib/httpAccessTemplates';
 
@@ -133,5 +133,19 @@ describe('编辑实例：HTTP 原始输入的解决路径', () => {
     expect(html).toContain('.smpc.asia');
     expect(html).toContain('value="nf4"');
     expect(html).toContain('https://nf4.smpc.asia');
+  });
+
+  test('CA 证书文件导入支持 PEM 文本与 DER 二进制并拒绝私钥文件', () => {
+    const samplePem = '-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END CERTIFICATE-----\n';
+    const pemRes = parseCaCertificateBytes(new TextEncoder().encode(samplePem));
+    expect('pem' in pemRes && pemRes.count === 1 && pemRes.pem.includes('BEGIN CERTIFICATE')).toBe(true);
+
+    const fakeDer = new Uint8Array(80);
+    fakeDer[0] = 0x30;
+    const derRes = parseCaCertificateBytes(fakeDer);
+    expect('pem' in derRes && derRes.count === 1 && derRes.pem.startsWith('-----BEGIN CERTIFICATE-----\n')).toBe(true);
+
+    const keyRes = parseCaCertificateBytes(new TextEncoder().encode('-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----'));
+    expect('error' in keyRes && keyRes.error.includes('私钥')).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import {
   createInstanceSchema, gatewayRouteSchema, gatewaySubdomainSchema, normalizeBrowserBaseUrl,
   probeTlsResponseSchema, routes, updateInstanceSchema,
@@ -10,6 +10,27 @@ import { HttpAccessGuide } from './HttpAccessGuide';
 import { addressChange, httpsFrontSuggestion, isHttpUrl, isLoopbackHttp, urlHostname } from './httpFrontAddress';
 
 const GENERIC_ADDRESS_ERROR = '访问地址必须是无账号、查询参数或片段的独立 HTTPS 地址；NF 主机名不能与中心相同。回环开发可使用不同主机名的 HTTP 地址。';
+const CERT_PEM_RE = /-----BEGIN CERTIFICATE-----[\r\n]+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----/g;
+const PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+
+export function parseCaCertificateBytes(bytes: Uint8Array): { pem: string; count: number } | { error: string } {
+  if (!bytes.length || bytes.length > 65536) return { error: '证书文件为空或超过 64KB 上限。' };
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  if (PRIVATE_KEY_RE.test(text)) return { error: '检测到私钥文件，请勿导入私钥；只需导入 CA 根证书（.crt / .pem / .cer）。' };
+  const pemBlocks = text.match(CERT_PEM_RE);
+  if (pemBlocks && pemBlocks.length > 0) {
+    if (pemBlocks.length > 5) return { error: '单次最多导入 5 张串联证书。' };
+    return { pem: `${pemBlocks.map(b => b.trim()).join('\n')}\n`, count: pemBlocks.length };
+  }
+  // Support binary X.509 DER (.der / .cer / .crt) starting with ASN.1 SEQUENCE tag 0x30
+  if (bytes[0] === 0x30 && bytes.length >= 64) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+    const b64 = btoa(bin).match(/.{1,64}/g)?.join('\n') ?? '';
+    return { pem: `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n`, count: 1 };
+  }
+  return { error: '未能识别为有效的 X.509 证书（支持 PEM 文本或 DER 二进制 .crt / .pem / .cer / .der）。' };
+}
 
 function suggestNextSubdomain(routesList: readonly GatewayRoute[]): string {
   const used = new Set(routesList.map(r => r.subdomain));
@@ -47,6 +68,9 @@ export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayCh
   const [upstreamUrl, setUpstreamUrl] = useState(() => existingRoute?.upstreamUrl ?? '');
   const [upstreamHostHeader, setUpstreamHostHeader] = useState(() => existingRoute?.upstreamHostHeader ?? '');
   const [tlsCaPem, setTlsCaPem] = useState('');
+  const [importedCertName, setImportedCertName] = useState('');
+  const [certImportError, setCertImportError] = useState('');
+  const [certDragOver, setCertDragOver] = useState(false);
   const [keepExistingCa, setKeepExistingCa] = useState(() => existingRoute?.tlsMode === 'pinned');
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<ProbeTlsResponse | null>(null);
@@ -57,6 +81,34 @@ export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayCh
   const [error, setError] = useState<unknown>(null);
   const [validation, setValidation] = useState('');
   const [busy, setBusy] = useState(false);
+  const certFileInput = useRef<HTMLInputElement>(null);
+
+  const importCaFile = async (file: File | undefined) => {
+    if (!file) return;
+    setCertImportError('');
+    try {
+      const parsed = parseCaCertificateBytes(new Uint8Array(await file.arrayBuffer()));
+      if ('error' in parsed) {
+        setCertImportError(parsed.error);
+        return;
+      }
+      setTlsCaPem(parsed.pem);
+      setKeepExistingCa(false);
+      setImportedCertName(`${file.name}（${parsed.count} 张证书）`);
+    } catch {
+      setCertImportError('读取证书文件失败，请重试。');
+    }
+  };
+  const onCertFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    void importCaFile(file);
+  };
+  const onCertDrop = (event: DragEvent) => {
+    event.preventDefault();
+    setCertDragOver(false);
+    void importCaFile(event.dataTransfer.files?.[0]);
+  };
 
   const normalizedSub = subdomain.trim().toLowerCase();
   const gatewayPublicUrl = gatewayEnabled && normalizedSub ? `https://${normalizedSub}.${gateway.baseDomain}` : '';
@@ -165,15 +217,20 @@ export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayCh
       <label>上游 NF 地址（支持公信 HTTPS / 自签 HTTPS / 内网 HTTP）
         <div className="gateway-upstream-row">
           <input type="url" spellCheck={false} autoComplete="off" placeholder="https://10.8.0.20:7778 或 https://nf.example.com 或 http://10.8.0.20:7778" required maxLength={2048} value={upstreamUrl} onChange={event => { setUpstreamUrl(event.target.value); setProbeResult(null); setProbeError(''); }} />
-          {upstreamIsHttps && <button type="button" className="button secondary small" disabled={probing} onClick={() => { void probeTls(); }}>{probing ? '检测中…' : '检测证书'}</button>}
+          {upstreamIsHttps && <div className="gateway-upstream-actions">
+            <button type="button" className="button secondary small" disabled={probing} onClick={() => { void probeTls(); }}>{probing ? '检测中…' : '检测证书'}</button>
+            <button type="button" className="button secondary small" onClick={() => certFileInput.current?.click()}>导入 CA 证书</button>
+          </div>}
         </div>
-        <small>{upstreamIsHttp ? '内网 HTTP 上游将由本机网关转为同域 HTTPS 入口，原设备无需装证书。' : upstreamIsHttps ? '若上游使用公信证书可直接保存；若是自签证书，点「检测证书」核对指纹后一键固定。' : '填写目标 NF 实际监听地址（不要填 *.smpc.asia 自身）。'}</small>
+        <input ref={certFileInput} type="file" hidden accept=".crt,.pem,.cer,.der,application/x-x509-ca-cert,application/pkix-cert" onChange={onCertFileChange} />
+        <small>{upstreamIsHttp ? '内网 HTTP 上游将由本机网关转为同域 HTTPS 入口，原设备无需装证书。' : upstreamIsHttps ? '公信证书可直接保存；自签证书可点「检测证书」自动拉取，或直接「导入 CA 证书」文件（.crt / .pem / .cer / .der）。' : '填写目标 NF 实际监听地址（不要填 *.smpc.asia 自身）。'}</small>
       </label>
       {probeError && <div className="notice notice-error" role="alert">{probeError}</div>}
+      {certImportError && <div className="notice notice-error" role="alert">{certImportError}</div>}
       {probeResult && <div className={`gateway-tls-card ${probeResult.trustedBySystem ? 'trusted' : 'untrusted'}`}>
         <div className="gateway-tls-head">
           <strong>{probeResult.trustedBySystem ? '公信 HTTPS 证书（系统已信任，可直接保存）' : '检测到自签 / 私有 CA 证书'}</strong>
-          {!probeResult.trustedBySystem && <button type="button" className="button primary small" onClick={() => { setTlsCaPem(probeResult.pem); setKeepExistingCa(false); }}>{tlsCaPem === probeResult.pem ? '已选定固定' : '信任并固定此证书'}</button>}
+          {!probeResult.trustedBySystem && <button type="button" className="button primary small" onClick={() => { setTlsCaPem(probeResult.pem); setKeepExistingCa(false); setImportedCertName(''); }}>{tlsCaPem === probeResult.pem ? '已选定固定' : '信任并固定此证书'}</button>}
         </div>
         <div className="gateway-tls-meta">
           <span>主题：{probeResult.subject || '—'}</span>
@@ -182,17 +239,26 @@ export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayCh
           <code className="gateway-fingerprint">SHA-256: {formatFingerprint(probeResult.fingerprintSha256)}</code>
         </div>
       </div>}
-      {upstreamIsHttps && !tlsCaPem && keepExistingCa && existingRoute?.tlsFingerprintSha256 && <div className="notice"><div><strong>当前已固定上游 CA 证书</strong><code>SHA-256: {formatFingerprint(existingRoute.tlsFingerprintSha256)}</code>（不重新检测将保持现有固定证书）。</div></div>}
-      {upstreamIsHttps && tlsCaPem && <div className="notice"><div><strong>已准备固定上游 CA 证书</strong>保存后将严格按该证书校验上游 TLS（不跳过校验）。<button type="button" className="text-button" onClick={() => { setTlsCaPem(''); setKeepExistingCa(false); }}>改用系统公信证书</button></div></div>}
+      {upstreamIsHttps && !tlsCaPem && keepExistingCa && existingRoute?.tlsFingerprintSha256 && <div className="notice"><div><strong>当前已固定上游 CA 证书</strong><code>SHA-256: {formatFingerprint(existingRoute.tlsFingerprintSha256)}</code>（不重新检测或导入将保持现有固定证书）。</div></div>}
+      {upstreamIsHttps && tlsCaPem && <div className="notice"><div><strong>已准备固定上游 CA 证书{importedCertName ? ` · ${importedCertName}` : ''}</strong>保存后将严格按该证书校验上游 TLS（不跳过校验）。<button type="button" className="text-button" onClick={() => { setTlsCaPem(''); setImportedCertName(''); setKeepExistingCa(false); }}>清除并改用公信证书</button></div></div>}
       <details className="gateway-advanced">
-        <summary>高级选项（自签 CA PEM 手动粘贴 / 自定义上游 Host 头）</summary>
+        <summary>高级选项（CA 证书文件导入 / 手动粘贴 PEM / 自定义上游 Host 头）</summary>
         <div className="gateway-advanced-body">
           <label>上游 Host 请求头<span className="optional">留空自动处理</span>
             <input spellCheck={false} autoComplete="off" placeholder="公网域名反代可填目标域名，内网 IP 留空即可" maxLength={255} value={upstreamHostHeader} onChange={event => setUpstreamHostHeader(event.target.value)} />
           </label>
-          {upstreamIsHttps && <label>手动粘贴上游 CA 根证书 PEM<span className="optional">选填</span>
-            <textarea rows={4} spellCheck={false} placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----" value={tlsCaPem} onChange={event => { setTlsCaPem(event.target.value); if (event.target.value.trim()) setKeepExistingCa(false); }} />
-          </label>}
+          {upstreamIsHttps && <div
+            className={`gateway-cert-drop${certDragOver ? ' over' : ''}`}
+            onDragOver={event => { event.preventDefault(); setCertDragOver(true); }}
+            onDragLeave={() => setCertDragOver(false)}
+            onDrop={onCertDrop}
+          >
+            <div className="gateway-cert-drop-head">
+              <span>上游 CA 根证书（支持导入文件、拖入文件或手动粘贴 PEM）</span>
+              <button type="button" className="button secondary small" onClick={() => certFileInput.current?.click()}>选择证书文件</button>
+            </div>
+            <textarea rows={4} spellCheck={false} placeholder="点上方「选择证书文件」或直接把 .crt / .pem / .cer / .der 文件拖到这里，也可手动粘贴 -----BEGIN CERTIFICATE-----" value={tlsCaPem} onChange={event => { setTlsCaPem(event.target.value); setImportedCertName(''); setCertImportError(''); if (event.target.value.trim()) setKeepExistingCa(false); }} />
+          </div>}
         </div>
       </details>
     </div> : <>

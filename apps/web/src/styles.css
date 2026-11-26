@@ -299,6 +299,10 @@ select option{background:var(--surface);color:var(--text)}
 .gateway-sub-field>span{padding:0 11px;color:var(--muted);font-size:12px;border-left:1px solid var(--line);background:var(--subtle);align-self:stretch;display:flex;align-items:center;white-space:nowrap}
 .gateway-upstream-row{display:flex;align-items:center;gap:8px}
 .gateway-upstream-row input{flex:1;min-width:0}
+.gateway-upstream-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.gateway-cert-drop{display:flex;flex-direction:column;gap:8px;padding:10px;border:1px dashed var(--line-strong);border-radius:7px;background:var(--subtle);transition:border-color .12s,background .12s}
+.gateway-cert-drop.over{border-color:var(--teal);background:var(--accent-surface)}
+.gateway-cert-drop-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
 .gateway-tls-card{display:flex;flex-direction:column;gap:8px;padding:11px 12px;border-radius:7px;border:1px solid var(--line);background:var(--surface);font-size:11px}
 .gateway-tls-card.trusted{border-color:var(--good-line);background:var(--good-bg);color:var(--good)}
 .gateway-tls-card.untrusted{border-color:var(--warning-line);background:var(--warning-bg);color:var(--warning)}
