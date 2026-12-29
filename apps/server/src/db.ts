@@ -18,7 +18,7 @@ export function readyToServe(db: Database) {
   if (!db.query('SELECT 1 FROM admin').get()) throw new Error('Create the administrator using the offline init command before listening');
 }
 export function changed(db: Database) { db.query('UPDATE hub_meta SET revision=revision+1 WHERE singleton=1').run(); }
-type AuditEvent = 'admin.init'|'auth.login'|'auth.logout'|'instance.create'|'instance.update'|'instance.delete'|'instance.embed_reset'|'gateway.journal.rolled_back'|'gateway.journal.needs_recovery'|'connector.issue'|'connector.claim'|'connector.revoke'|'sync.failed'|'backup.export'|'backup.restore';
+type AuditEvent = 'admin.init'|'auth.login'|'auth.logout'|'instance.create'|'instance.update'|'instance.delete'|'instance.embed_reset'|'gateway.journal.rolled_back'|'gateway.journal.needs_recovery'|'connector.issue'|'connector.claim'|'connector.revoke'|'sync.failed'|'backup.export'|'backup.restore'|'live_cred.bind'|'live_cred.unbind'|'live_cred.expired'|'live_cred.revoked'|'live_cred.permissions'|'live_cred.import'|'mcp.settings';
 /** Only closed enums and server-derived IDs enter the diagnostic log. */
 export function audit(db: Database, at: number, event: AuditEvent, instanceId: string | null = null, code: FailureCode | null = null) {
   db.query('INSERT INTO audit_events(at,event,instanceId,code) VALUES(?,?,?,?)').run(at,event,instanceId,code);

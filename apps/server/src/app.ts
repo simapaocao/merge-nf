@@ -6,12 +6,19 @@ import { Fault, fail } from './errors';
 import type { HttpEnv } from './http-types';
 import { Admission } from './limits';
 import { reconcileGatewayJournal } from './gateway';
+import { NfLiveCredentialService } from './nf-live-credentials';
 import { staticRoutes } from './static';
 import { webRoutes } from './web-routes';
 
-export function createApp(db: Database, config: Config, clock: ()=>number = Date.now) {
+export function createApp(
+  db: Database,
+  config: Config,
+  clock: ()=>number = Date.now,
+  liveService?: NfLiveCredentialService,
+) {
   reconcileGatewayJournal(db, config, clock());
-  const app = new Hono<HttpEnv>(), deps = {db,config,clock,admission:new Admission(clock)};
+  const live = liveService ?? new NfLiveCredentialService(db, config, { clock });
+  const app = new Hono<HttpEnv>(), deps = {db,config,clock,admission:new Admission(clock),live};
   app.use('*', async (c,next) => {
     c.header('Cache-Control','no-store'); c.header('X-Content-Type-Options','nosniff');
     c.header('Referrer-Policy','no-referrer'); c.header('X-Frame-Options','DENY');

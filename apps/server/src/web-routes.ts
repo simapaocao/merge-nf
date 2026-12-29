@@ -1,10 +1,15 @@
 import { z } from 'zod';
 import {
+  bindLiveCredentialLoginSchema,
+  bindLiveCredentialMfaSchema,
+  bindLiveCredentialTokenSchema,
   changesQuerySchema,
   createInstanceSchema,
   createInstanceWithGatewaySchema,
   deleteInstanceQuerySchema,
+  livePermissionsInputSchema,
   loginSchema,
+  mcpAuditQuerySchema,
   probeTlsRequestSchema,
   projectsQuerySchema,
   routes,
@@ -12,6 +17,7 @@ import {
   sessionsQuerySchema,
   updateInstanceSchema,
   updateInstanceWithGatewaySchema,
+  updateMcpSettingsSchema,
   upsertGatewayRouteSchema,
 } from '@nf-hub/protocol';
 import { login, logout, renewSession, sessionCookie, verifyCsrf, verifyOrigin, webSession } from './auth';
@@ -32,8 +38,9 @@ import { instanceDto, instanceRecord, listInstances } from './instances';
 import { readJson } from './limits';
 import { issueCode, revoke } from './pairing';
 import { publicPluginPackageInfo } from './plugin-package';
+import { NfLiveError } from './nf-live-client';
 
-export function webRoutes(app: Router, {db,config,clock,admission}: Services) {
+export function webRoutes(app: Router, {db,config,clock,admission,live}: Services) {
   app.post(routes.login, async c => {
     verifyOrigin(config,c.req.raw);
     if (c.req.raw.headers.has('authorization')) fail(401,'UNAUTHENTICATED');
@@ -75,6 +82,7 @@ export function webRoutes(app: Router, {db,config,clock,admission}: Services) {
     noBody(c);
     const id = validated(z.uuid(),c.req.param('id'));
     const { removeGatewayRoute } = validated(deleteInstanceQuerySchema, queryParams(c));
+    await live.bestEffortLogoutForInstanceDelete(id);
     await deleteInstanceWithGateway(db,config,id,removeGatewayRoute === '1',clock());
     return c.body(null,204);
   });
@@ -98,6 +106,59 @@ export function webRoutes(app: Router, {db,config,clock,admission}: Services) {
     const data = validated(probeTlsRequestSchema,await readJson(c.req.raw,8192));
     webSession(db,config,c.req.raw,clock());
     return c.json(await probeUpstreamTls(config,data.upstreamUrl));
+  });
+  // Native live-access credentials & MCP governance (strictly behind webSession + Origin + CSRF).
+  app.get(routes.liveCredentials,c => { validated(z.strictObject({}),queryParams(c)); return c.json({items:live.listPublicCredentials()}); });
+  app.post('/api/live-credentials/:id/login',async c => {
+    admission.rate('live-cred-bind',20,60_000);
+    const id = validated(z.uuid(),c.req.param('id'));
+    const data = validated(bindLiveCredentialLoginSchema,await readJson(c.req.raw,8192));
+    webSession(db,config,c.req.raw,clock());
+    return c.json(await live.bindWithLogin(id,data));
+  });
+  app.post('/api/live-credentials/:id/mfa',async c => {
+    admission.rate('live-cred-bind',20,60_000);
+    const id = validated(z.uuid(),c.req.param('id'));
+    const data = validated(bindLiveCredentialMfaSchema,await readJson(c.req.raw,8192));
+    webSession(db,config,c.req.raw,clock());
+    return c.json(await live.bindWithMfa(id,data));
+  });
+  app.post('/api/live-credentials/:id/token',async c => {
+    admission.rate('live-cred-bind',20,60_000);
+    const id = validated(z.uuid(),c.req.param('id'));
+    const data = validated(bindLiveCredentialTokenSchema,await readJson(c.req.raw,16_384));
+    webSession(db,config,c.req.raw,clock());
+    return c.json(await live.bindWithToken(id,data));
+  });
+  app.post('/api/live-credentials/:id/test',async c => {
+    noBody(c);
+    admission.rate('live-cred-test',30,60_000);
+    const id = validated(z.uuid(),c.req.param('id'));
+    try { return c.json(await live.testCredential(id)); }
+    catch (err) { if (err instanceof NfLiveError && err.status === 404) fail(404,'NOT_FOUND'); throw err; }
+  });
+  app.patch('/api/live-credentials/:id/permissions',async c => {
+    const id = validated(z.uuid(),c.req.param('id'));
+    const data = validated(livePermissionsInputSchema,await readJson(c.req.raw,16_384));
+    webSession(db,config,c.req.raw,clock());
+    try { return c.json(live.updatePermissions(id,data)); }
+    catch (err) { if (err instanceof NfLiveError && err.status === 404) fail(404,'NOT_FOUND'); throw err; }
+  });
+  app.delete('/api/live-credentials/:id',async c => {
+    noBody(c);
+    const id = validated(z.uuid(),c.req.param('id'));
+    await live.unbind(id);
+    return c.body(null,204);
+  });
+  app.get(routes.mcpSettings,c => { validated(z.strictObject({}),queryParams(c)); return c.json(live.getMcpSettings()); });
+  app.patch(routes.mcpSettings,async c => {
+    const data = validated(updateMcpSettingsSchema,await readJson(c.req.raw,4096));
+    webSession(db,config,c.req.raw,clock());
+    return c.json(live.updateMcpSettings(data));
+  });
+  app.get(routes.mcpAuditLogs,c => {
+    const query = validated(mcpAuditQuerySchema,queryParams(c));
+    return c.json({items:live.listMcpAuditLogs(query)});
   });
   app.get(routes.changes,c => {
     const {instances} = validated(changesQuerySchema,queryParams(c));

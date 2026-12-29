@@ -8,9 +8,10 @@ import { SCHEMA_VERSION } from './migrations';
 
 type Mode = 'backup'|'restore';
 const columns = 'id,alias,groupName,color,sortOrder,favorite,browserBaseUrl,browserOrigin,embedStatus,generation,runSeq';
-// Schemas 2/3/4 add derived tables and runtime verification/version metadata; copied configuration columns are unchanged.
+// Schemas 2/3/4/5 add derived tables, runtime verification/version metadata, and native live/MCP tables.
+// Copied configuration columns are unchanged; live credentials, recovery snapshots, and MCP logs are NEVER copied.
 // Explicit versions, not a broad <= check; a future schema must be reviewed before joining this set.
-const CONFIG_SCHEMAS:ReadonlySet<number> = new Set([1,2,3,4]);
+const CONFIG_SCHEMAS:ReadonlySet<number> = new Set([1,2,3,4,5]);
 function copyConfig(source: Database, target: Database, mode: Mode) {
   // Read a consistent snapshot. Explicit column allowlist: no summaries, scope, codes, sessions,
   // connector credentials, audit history or in-flight packets are ever copied, in EITHER direction.

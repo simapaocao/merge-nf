@@ -113,7 +113,96 @@ END;
     ) STRICT;
     CREATE INDEX IF NOT EXISTS gateway_route_journal_state ON gateway_route_journal(state, createdAt);
   `);
-}];
+}, String.raw`
+-- Schema v5: native NF live-access credentials and MCP operational tables.
+-- Completely decoupled from summary sync (connector_credentials) and never exported by backup.ts.
+CREATE TABLE IF NOT EXISTS nf_live_credentials(
+  instanceId TEXT PRIMARY KEY REFERENCES instances(id) ON DELETE CASCADE,
+  authKind TEXT NOT NULL CHECK(authKind IN ('nf_session')),
+  username TEXT NOT NULL,
+  userRole TEXT,
+  sealedToken TEXT NOT NULL,
+  boundAt INTEGER NOT NULL,
+  issuedAt INTEGER,
+  hardExpiresAt INTEGER,
+  expiryBasis TEXT NOT NULL CHECK(expiryBasis IN ('exact','estimated')),
+  status TEXT NOT NULL CHECK(status IN ('valid','expiring_imminent','expired','revoked','unreachable','forbidden','error')),
+  lastVerifiedAt INTEGER,
+  lastCheckAt INTEGER,
+  lastErrorCode TEXT,
+  lastErrorDetail TEXT,
+  nfVersion TEXT,
+  capabilitiesJson TEXT,
+  mcpAccessMode TEXT NOT NULL DEFAULT 'readonly' CHECK(mcpAccessMode IN ('disabled','readonly','readwrite')),
+  allowGitWrite INTEGER NOT NULL DEFAULT 0 CHECK(allowGitWrite IN (0,1)),
+  allowFileWrite INTEGER NOT NULL DEFAULT 0 CHECK(allowFileWrite IN (0,1)),
+  allowFileDelete INTEGER NOT NULL DEFAULT 0 CHECK(allowFileDelete IN (0,1)),
+  allowBrowser INTEGER NOT NULL DEFAULT 0 CHECK(allowBrowser IN (0,1)),
+  allowedRootPrefixesJson TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS mcp_settings(
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT;
+INSERT OR IGNORE INTO mcp_settings(key, value) VALUES
+  ('write_enabled', '0'),
+  ('git_write_enabled', '0'),
+  ('file_write_enabled', '0'),
+  ('file_delete_enabled', '0'),
+  ('browser_enabled', '0'),
+  ('health_check_interval_ms', '43200000');
+CREATE TABLE IF NOT EXISTS mcp_dispatches(
+  batchId TEXT PRIMARY KEY,
+  createdAt INTEGER NOT NULL,
+  updatedAt INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  tasksJson TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS mcp_dispatches_created ON mcp_dispatches(createdAt DESC);
+CREATE TABLE IF NOT EXISTS mcp_file_recovery(
+  recoveryId TEXT PRIMARY KEY,
+  instanceId TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+  narratorId TEXT NOT NULL,
+  canonicalPath TEXT NOT NULL,
+  encoding TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  sizeBytes INTEGER NOT NULL CHECK(sizeBytes >= 0),
+  gitTracked INTEGER NOT NULL CHECK(gitTracked IN (0,1)),
+  gitHeadSha TEXT,
+  sealedContent TEXT NOT NULL,
+  deletedAt INTEGER NOT NULL,
+  expiresAt INTEGER NOT NULL,
+  restoredAt INTEGER,
+  actor TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS mcp_file_recovery_instance ON mcp_file_recovery(instanceId, deletedAt DESC);
+CREATE INDEX IF NOT EXISTS mcp_file_recovery_expiry ON mcp_file_recovery(expiresAt);
+CREATE TABLE IF NOT EXISTS mcp_idempotency(
+  dedupKey TEXT PRIMARY KEY,
+  tool TEXT NOT NULL,
+  instanceId TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('in_flight','completed')),
+  responseJson TEXT,
+  createdAt INTEGER NOT NULL,
+  expiresAt INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS mcp_idempotency_expiry ON mcp_idempotency(expiresAt);
+CREATE TABLE IF NOT EXISTS mcp_audit_logs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  action TEXT,
+  instanceId TEXT,
+  targetId TEXT,
+  permissionTier TEXT,
+  ok INTEGER NOT NULL CHECK(ok IN (0,1)),
+  errorCode TEXT,
+  durationMs INTEGER,
+  detail TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS mcp_audit_logs_at ON mcp_audit_logs(at DESC);
+`];
 export const SCHEMA_VERSION = migrations.length;
 export function migrate(db: Database) {
   db.transaction(() => {
