@@ -1,6 +1,8 @@
 import { NF_ATTENTION_TOOL, handleAttentionTool } from './attention';
 import { NF_BATCH_TOOL, handleBatchTool } from './batch';
 import { NF_CONTROL_TOOL, handleControlTool } from './control';
+import { NF_CATALOG_TOOL, NF_ENV_TOOL, handleEnvCatalogTool } from './env-catalog';
+import { NF_FILES_TOOL, NF_GIT_TOOL, handleGitFilesTool } from './git-files';
 import { LEGACY_NF_TOOLS, handleLegacyTool } from './legacy-tools';
 import { NF_SESSION_OPS_TOOL, handleSessionOpsTool } from './session-ops';
 import { errorOutcome, type McpToolContext, type McpToolDefinition, type McpToolOutcome } from './types';
@@ -12,6 +14,10 @@ export function listAllMcpTools(): McpToolDefinition[] {
     NF_SESSION_OPS_TOOL,
     NF_BATCH_TOOL,
     NF_CONTROL_TOOL,
+    NF_ENV_TOOL,
+    NF_CATALOG_TOOL,
+    NF_GIT_TOOL,
+    NF_FILES_TOOL,
   ];
 }
 
@@ -28,7 +34,9 @@ export async function dispatchMcpTool(
       await handleAttentionTool(toolName, args, ctx) ??
       await handleSessionOpsTool(toolName, args, ctx) ??
       await handleBatchTool(toolName, args, ctx) ??
-      await handleControlTool(toolName, args, ctx);
+      await handleControlTool(toolName, args, ctx) ??
+      await handleEnvCatalogTool(toolName, args, ctx) ??
+      await handleGitFilesTool(toolName, args, ctx);
     outcome = handled ?? {
       isError: true,
       errorCode: 'NOT_FOUND',

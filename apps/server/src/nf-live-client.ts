@@ -217,11 +217,11 @@ const ALLOWLIST: ReadonlyArray<AllowRule> = [
 ];
 
 export function matchAllowedRoute(method: HttpMethod, apiPath: string): NfPermissionTier | null {
-  if (!apiPath.startsWith('/api/') || apiPath.includes('\0') || apiPath.includes('..') || apiPath.includes('\\')) {
+  if (!apiPath.startsWith('/api/') || apiPath.includes('\0') || apiPath.includes('\\')) {
     return null;
   }
   const pathOnly = apiPath.split('?')[0] ?? '';
-  if (!pathOnly.startsWith('/api/') || /%2f|%5c/i.test(pathOnly)) return null;
+  if (!pathOnly.startsWith('/api/') || pathOnly.includes('..') || /%2f|%5c|%2e%2e/i.test(pathOnly)) return null;
   for (const rule of HARD_BLOCKED) {
     if ((rule.methods === 'ALL' || rule.methods.has(method)) && rule.pattern.test(pathOnly)) {
       return null;
