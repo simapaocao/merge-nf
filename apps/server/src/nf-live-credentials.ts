@@ -26,6 +26,7 @@ import {
   nfAuthMfaVerify,
   nfRequest,
   resolveUpstreamTarget,
+  type NfLiveErrorCode,
   type NfPermissionTier,
   type NfRequestFn,
   type NfUpstreamTarget,
@@ -602,9 +603,20 @@ export class NfLiveCredentialService {
       throw new NfLiveError('INSTANCE_MCP_DISABLED', 403, `NF 实例 "${entry.alias}" 已关闭 MCP 实时访问`);
     }
     const settings = this.getMcpSettings();
+    const mutatingTierErrorCode: Partial<Record<Exclude<NfPermissionTier, 'auth'>, NfLiveErrorCode>> = {
+      session_write: 'WRITE_DISABLED',
+      git_write: 'GIT_WRITE_DISABLED',
+      file_write: 'FILE_WRITE_DISABLED',
+      file_delete: 'FILE_DELETE_DISABLED',
+      browser_control: 'BROWSER_DISABLED',
+    };
+    const mutatingCode = mutatingTierErrorCode[tier];
+    if (mutatingCode && row.mcpAccessMode !== 'readwrite') {
+      throw new NfLiveError(mutatingCode, 403, `NF 实例 "${entry.alias}" 当前为只读模式 (readonly)，已拦截 ${tier} 操作`);
+    }
+
     if (tier === 'session_write') {
       if (!settings.writeEnabled) throw new NfLiveError('WRITE_DISABLED', 403, 'Merge NF 全局 MCP 写开关已关闭');
-      if (row.mcpAccessMode !== 'readwrite') throw new NfLiveError('WRITE_DISABLED', 403, `NF 实例 "${entry.alias}" 当前为只读模式 (readonly)`);
     } else if (tier === 'git_write') {
       if (!settings.gitWriteEnabled) throw new NfLiveError('GIT_WRITE_DISABLED', 403, 'Merge NF 全局 Git 写权限已关闭 (git_write_enabled=0)');
       if (row.allowGitWrite !== 1) throw new NfLiveError('GIT_WRITE_DISABLED', 403, `NF 实例 "${entry.alias}" 未开启 git_write 权限`);

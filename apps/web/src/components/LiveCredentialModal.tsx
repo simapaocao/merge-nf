@@ -225,10 +225,11 @@ export function LiveCredentialModal({
                 <option value="readwrite">readwrite（允许会话写与控制）</option>
               </select>
             </label>
-            <label className="check-label"><input type="checkbox" checked={allowGitWrite} onChange={e => setAllowGitWrite(e.target.checked)} />允许 Git 写操作（commit / stage / stash / push 等）</label>
-            <label className="check-label"><input type="checkbox" checked={allowFileWrite} onChange={e => setAllowFileWrite(e.target.checked)} />允许文件写入（write / edit / mkdir / rename / restore）</label>
-            <label className="check-label"><input type="checkbox" checked={allowFileDelete} onChange={e => setAllowFileDelete(e.target.checked)} />允许文件删除（<strong>独立于文件写入</strong>，强制 dryRun → confirmToken）</label>
-            <label className="check-label"><input type="checkbox" checked={allowBrowser} onChange={e => setAllowBrowser(e.target.checked)} />允许浏览器会话控制（P2 默认关闭）</label>
+            <label className="check-label"><input type="checkbox" disabled={mode !== 'readwrite'} checked={allowGitWrite} onChange={e => setAllowGitWrite(e.target.checked)} />允许 Git 写操作（commit / stage / stash / push 等）</label>
+            <label className="check-label"><input type="checkbox" disabled={mode !== 'readwrite'} checked={allowFileWrite} onChange={e => setAllowFileWrite(e.target.checked)} />允许文件写入（write / edit / mkdir / rename / restore）</label>
+            <label className="check-label"><input type="checkbox" disabled={mode !== 'readwrite'} checked={allowFileDelete} onChange={e => setAllowFileDelete(e.target.checked)} />允许文件删除（<strong>独立于文件写入</strong>，强制 dryRun → confirmToken）</label>
+            <label className="check-label"><input type="checkbox" disabled={mode !== 'readwrite'} checked={allowBrowser} onChange={e => setAllowBrowser(e.target.checked)} />允许浏览器会话控制（P2 默认关闭）</label>
+            {mode !== 'readwrite' && <p className="muted">当前为 {mode} 模式，上述写/删/控制权限均不生效；切换为 readwrite 后生效。</p>}
             <label>可选允许的工作区根路径前缀（每行一个；留空则仍限定在会话 cwd 内）
               <textarea rows={3} value={rootPrefixesText} onChange={e => setRootPrefixesText(e.target.value)} placeholder="/srv/projects" />
             </label>

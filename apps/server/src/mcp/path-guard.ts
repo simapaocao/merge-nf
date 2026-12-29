@@ -100,6 +100,40 @@ export function resolveAndContainPath(
   };
 }
 
+export function validateReadOnlyPath(
+  rawTarget: string,
+  allowedRootPrefixes: readonly string[] = [],
+): string {
+  const trimmed = rawTarget.trim();
+  if (!trimmed || trimmed.includes('\0') || /[\x01-\x1f]/.test(trimmed)) {
+    throw new NfLiveError('PATH_REFUSED', 403, '路径为空或包含非法控制字符');
+  }
+  const flavor = detectFlavor(trimmed);
+  const p = libFor(flavor);
+  if (!p.isAbsolute(trimmed)) {
+    throw new NfLiveError('PATH_REFUSED', 403, '未指定 sessionId 时必须提供绝对路径');
+  }
+  const resolved = p.resolve(trimmed);
+
+  const blocked = isBlockedSecretOrGitPath(resolved) ?? isBlockedSecretOrGitPath(trimmed);
+  if (blocked === 'git-internal') {
+    throw new NfLiveError('PATH_REFUSED', 403, '禁止读取 .git 目录内部文件');
+  }
+  if (blocked === 'secret-path') {
+    throw new NfLiveError('PATH_REFUSED', 403, '禁止读取凭据或敏感配置文件');
+  }
+
+  if (allowedRootPrefixes.length > 0) {
+    const prefixAllowed = allowedRootPrefixes.some(
+      prefix => detectFlavor(prefix) === flavor && isContainedLexically(prefix, resolved, flavor),
+    );
+    if (!prefixAllowed) {
+      throw new NfLiveError('PATH_REFUSED', 403, '目标路径不在该实例允许的根路径白名单内');
+    }
+  }
+  return resolved;
+}
+
 export interface BrowseEntry {
   name: string;
   path?: string;

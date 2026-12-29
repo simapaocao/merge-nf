@@ -12,6 +12,7 @@ import {
   inspectAncestorsAndEntry,
   isDirectoryEmpty,
   resolveAndContainPath,
+  validateReadOnlyPath,
   validateSimpleEntryName,
 } from './path-guard';
 import {
@@ -247,11 +248,14 @@ export async function handleGitFilesTool(
   if (action === 'browse') {
     const targetPath = reqString(args, 'path');
     const sessionId = optString(args, 'sessionId');
-    let queryPath = targetPath;
+    let queryPath: string;
     if (sessionId) {
       const { cwd, allowedRootPrefixes } = await fetchNarratorCwd(ctx, selector, sessionId);
       const checked = resolveAndContainPath(cwd, targetPath, allowedRootPrefixes, { allowRoot: true });
       queryPath = checked.canonicalPath;
+    } else {
+      const auth = ctx.live.requireAuthorizedInstance(selector, 'read');
+      queryPath = validateReadOnlyPath(targetPath, auth.allowedRootPrefixes);
     }
     const qs = new URLSearchParams({ path: queryPath });
     if (args.showHidden === true) qs.set('showHidden', '1');
@@ -263,11 +267,15 @@ export async function handleGitFilesTool(
   if (action === 'preview' || action === 'edit_source') {
     const targetPath = reqString(args, 'path');
     const sessionId = optString(args, 'sessionId');
-    let queryPath = targetPath;
+    let queryPath: string;
     if (sessionId) {
       const { cwd, allowedRootPrefixes } = await fetchNarratorCwd(ctx, selector, sessionId);
       const checked = resolveAndContainPath(cwd, targetPath, allowedRootPrefixes);
+      await inspectAncestorsAndEntry(ctx, selector, cwd, checked, { requireTargetExists: false, rejectSymlinkTarget: true });
       queryPath = checked.canonicalPath;
+    } else {
+      const auth = ctx.live.requireAuthorizedInstance(selector, 'read');
+      queryPath = validateReadOnlyPath(targetPath, auth.allowedRootPrefixes);
     }
     const endpoint = action === 'edit_source' ? '/api/fs/edit-source' : '/api/fs/preview';
     const res = await authorizedRequest(ctx, selector, 'read', 'GET', `${endpoint}?path=${encodeURIComponent(queryPath)}`);
@@ -282,8 +290,19 @@ export async function handleGitFilesTool(
 
   if (action === 'download_ticket') {
     const targetPath = reqString(args, 'path');
-    const res = await authorizedRequest(ctx, selector, 'read', 'POST', '/api/fs/download-ticket', { body: { path: targetPath } });
-    return jsonOutcome({ instance: res.alias, instanceId: res.instanceId, path: targetPath, ticket: res.data }, { action, instanceId: res.instanceId, targetId: targetPath, permissionTier: 'read' });
+    const sessionId = optString(args, 'sessionId');
+    let queryPath: string;
+    if (sessionId) {
+      const { cwd, allowedRootPrefixes } = await fetchNarratorCwd(ctx, selector, sessionId);
+      const checked = resolveAndContainPath(cwd, targetPath, allowedRootPrefixes);
+      await inspectAncestorsAndEntry(ctx, selector, cwd, checked, { requireTargetExists: false, rejectSymlinkTarget: true });
+      queryPath = checked.canonicalPath;
+    } else {
+      const auth = ctx.live.requireAuthorizedInstance(selector, 'read');
+      queryPath = validateReadOnlyPath(targetPath, auth.allowedRootPrefixes);
+    }
+    const res = await authorizedRequest(ctx, selector, 'read', 'POST', '/api/fs/download-ticket', { body: { path: queryPath } });
+    return jsonOutcome({ instance: res.alias, instanceId: res.instanceId, path: queryPath, ticket: res.data }, { action, instanceId: res.instanceId, targetId: queryPath, permissionTier: 'read' });
   }
 
   if (action === 'attachment_read') {
@@ -562,13 +581,18 @@ export async function handleGitFilesTool(
         );
         if (typeof src.data?.content === 'string') {
           const byteLen = Buffer.byteLength(src.data.content, 'utf8');
+          sizeBytes = typeof src.data.size === 'number' ? src.data.size : byteLen;
+          sha256 = typeof src.data.hash === 'string' && src.data.hash
+            ? src.data.hash
+            : sha256Hex(src.data.content);
           if (byteLen <= MAX_WRITE_BYTES) {
             snapshotContent = src.data.content;
             encoding = typeof src.data.encoding === 'string' ? src.data.encoding : 'utf-8';
-            sha256 = typeof src.data.hash === 'string' ? src.data.hash : sha256Hex(src.data.content);
-            sizeBytes = typeof src.data.size === 'number' ? src.data.size : byteLen;
             recoverable = true;
           }
+        } else {
+          recoverable = false;
+          sha256 = sha256Hex(`UNRECOVERABLE:${checked.canonicalPath}:${sizeBytes}`);
         }
       } catch {
         // Large or binary file: cannot snapshot text via /api/fs/edit-source.

@@ -184,10 +184,10 @@ export async function handleLegacyTool(
         permissions: pub
           ? {
             sessionWrite: settings.writeEnabled && pub.mcpAccessMode === 'readwrite',
-            gitWrite: settings.gitWriteEnabled && pub.allowGitWrite,
-            fileWrite: settings.fileWriteEnabled && pub.allowFileWrite,
-            fileDelete: settings.fileDeleteEnabled && pub.allowFileDelete,
-            browser: settings.browserEnabled && pub.allowBrowser,
+            gitWrite: settings.gitWriteEnabled && pub.mcpAccessMode === 'readwrite' && pub.allowGitWrite,
+            fileWrite: settings.fileWriteEnabled && pub.mcpAccessMode === 'readwrite' && pub.allowFileWrite,
+            fileDelete: settings.fileDeleteEnabled && pub.mcpAccessMode === 'readwrite' && pub.allowFileDelete,
+            browser: settings.browserEnabled && pub.mcpAccessMode === 'readwrite' && pub.allowBrowser,
           }
           : null,
         nfVersion: pub?.nfVersion ?? entry.nfVersion ?? null,

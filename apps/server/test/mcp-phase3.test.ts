@@ -377,3 +377,100 @@ test('本地回环真实 HTTP Streamable MCP 端到端冒烟（15 工具、无�
     db.close();
   }
 });
+
+test('回归：nf_files 读操作省略 sessionId 时强制执行 validateReadOnlyPath（敏感路径/.git/相对路径/前缀白名单）', async () => {
+  const db = openDatabase(':memory:');
+  const cfg = readConfig({ PUBLIC_URL: 'https://hub.example.invalid' });
+  let upstreamCalled = false;
+  const mockReq: NfRequestFn = async (_target, _m, path) => {
+    if (path === '/api/auth/me') return { user: { username: 'u', role: 'user' }, version: '0.10.1' } as never;
+    upstreamCalled = true;
+    return { ok: true, entries: [] } as never;
+  };
+  try {
+    const inst = createInstance(db, cfg, { alias: 'roguard', browserBaseUrl: 'https://roguard.example.invalid' }, BASE);
+    const live = new NfLiveCredentialService(db, cfg, { clock: () => BASE, requestFn: mockReq, allowLoopback: true });
+    await live.bindWithToken(inst.id, { token: 'nfs_roguard_tok', mcpAccessMode: 'readonly' });
+    live.updatePermissions(inst.id, { allowedRootPrefixes: ['/srv/allowed'] });
+    const ctx = { db, live, idempotency: new IdempotencyStore(db, live.clock), actor: 'test' };
+
+    const badPaths = [
+      '/srv/allowed/app/.env',
+      '/srv/allowed/app/.git/config',
+      '/srv/allowed/app/seal.key',
+      'relative/file.txt',
+      '/srv/other/secret.txt',
+    ];
+    for (const action of ['browse', 'preview', 'edit_source', 'download_ticket'] as const) {
+      for (const badPath of badPaths) {
+        const res = await dispatchMcpTool('nf_files', { action, instance: 'roguard', path: badPath }, ctx);
+        expect(res.isError).toBe(true);
+        expect(res.errorCode).toBe('PATH_REFUSED');
+      }
+    }
+    expect(upstreamCalled).toBe(false);
+
+    // Allowed absolute path under prefix succeeds
+    const okRes = await dispatchMcpTool('nf_files', { action: 'browse', instance: 'roguard', path: '/srv/allowed/app' }, ctx);
+    expect(okRes.isError).toBeFalsy();
+    expect(upstreamCalled).toBe(true);
+  } finally {
+    db.close();
+  }
+});
+
+test('回归：nf_files delete 遇 edit-source 返回超 1 MiB 文本时保留非空 sha256 并触发 TOCTOU_CONFLICT', async () => {
+  const db = openDatabase(':memory:');
+  const cfg = readConfig({ PUBLIC_URL: 'https://hub.example.invalid' });
+  const workDir = '/srv/bigtext';
+  const targetFile = `${workDir}/huge.txt`;
+  const bigHolder = { text: 'A'.repeat(1024 * 1024 + 128) };
+  let deleteCalled = false;
+
+  const mockReq: NfRequestFn = async (_target, _m, apiPath) => {
+    const u = new URL(`http://mock${apiPath}`);
+    if (u.pathname === '/api/auth/me') return { user: { username: 'u', role: 'user' }, version: '0.10.1' } as never;
+    if (u.pathname === '/api/narrators/s1') return { narrator: { id: 's1', cwd: workDir, status: 'idle' } } as never;
+    if (u.pathname === '/api/narrators/s1/git/status') return { files: [] } as never;
+    if (u.pathname === '/api/narrators/s1/git/log') return { commits: [] } as never;
+    if (u.pathname === '/api/fs/browse') {
+      return { entries: [{ name: 'huge.txt', path: targetFile, isDir: false, isSymlink: false, size: bigHolder.text.length }] } as never;
+    }
+    if (u.pathname === '/api/fs/edit-source') {
+      return { content: bigHolder.text, encoding: 'utf-8', hash: sha256Hex(bigHolder.text), size: bigHolder.text.length } as never;
+    }
+    if (u.pathname === '/api/fs/delete') {
+      deleteCalled = true;
+      return { ok: true } as never;
+    }
+    throw new NfLiveError('NOT_FOUND', 404, `unmocked ${u.pathname}`);
+  };
+
+  try {
+    const inst = createInstance(db, cfg, { alias: 'biglab', browserBaseUrl: 'https://biglab.example.invalid' }, BASE);
+    const live = new NfLiveCredentialService(db, cfg, { clock: () => BASE, requestFn: mockReq, allowLoopback: true });
+    await live.bindWithToken(inst.id, { token: 'nfs_biglab_tok', mcpAccessMode: 'readwrite' });
+    live.updateMcpSettings({ writeEnabled: true, fileDeleteEnabled: true });
+    live.updatePermissions(inst.id, { allowFileDelete: true });
+    const ctx = { db, live, idempotency: new IdempotencyStore(db, live.clock), actor: 'test' };
+
+    const preview = await dispatchMcpTool('nf_files', { action: 'delete', instance: 'biglab', sessionId: 's1', path: 'huge.txt', dryRun: true }, ctx);
+    expect(preview.isError).toBeFalsy();
+    const pData = JSON.parse(preview.text) as { recoverable: boolean; sha256: string; sizeBytes: number; confirmToken: string };
+    expect(pData.recoverable).toBe(false);
+    expect(pData.sha256).toBe(sha256Hex(bigHolder.text));
+    expect(pData.sizeBytes).toBe(bigHolder.text.length);
+
+    // Mutate >1 MiB text content after preview -> must abort with TOCTOU_CONFLICT
+    bigHolder.text = 'B'.repeat(1024 * 1024 + 128);
+    const delRes = await dispatchMcpTool('nf_files', {
+      action: 'delete', instance: 'biglab', sessionId: 's1', path: 'huge.txt',
+      dryRun: false, confirmToken: pData.confirmToken, confirmUnrecoverable: true,
+    }, ctx);
+    expect(delRes.isError).toBe(true);
+    expect(delRes.errorCode).toBe('TOCTOU_CONFLICT');
+    expect(deleteCalled).toBe(false);
+  } finally {
+    db.close();
+  }
+});

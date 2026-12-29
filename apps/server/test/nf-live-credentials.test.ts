@@ -8,7 +8,9 @@ import { readConfig } from '../src/config';
 import { openDatabase } from '../src/db';
 import { createInstance } from '../src/instances';
 import { importDotBindings } from '../src/import-dot-bindings';
-import { NfLiveError, matchAllowedRoute, sanitizeSettingsResponse, type NfRequestFn } from '../src/nf-live-client';
+import { IdempotencyStore } from '../src/mcp/idempotency';
+import { dispatchMcpTool } from '../src/mcp/registry';
+import { NfLiveError, matchAllowedRoute, sanitizeSettingsResponse, type NfLiveErrorCode, type NfRequestFn } from '../src/nf-live-client';
 import { ABSOLUTE_SESSION_MAX_MS, IMMINENT_EXPIRY_MS, NfLiveCredentialService } from '../src/nf-live-credentials';
 import { liveCredentialAad, sealSecret, signConfirmToken, unsealSecret, verifyConfirmToken } from '../src/seal';
 import { transferConfig } from '../src/backup';
@@ -249,5 +251,67 @@ test('离线重加密迁移 CLI 使用合成夹具：保留有效、标出失效
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('回归：readonly 模式统一拦截 git_write / file_write / file_delete / browser_control，且 nf_list_instances 视图一致', async () => {
+  const db = openDatabase(':memory:');
+  const cfg = readConfig({ PUBLIC_URL: 'https://hub.example.invalid' });
+  const mockReq: NfRequestFn = async (_t, _m, path) => {
+    if (path === '/api/auth/me') return { user: { username: 'ro', role: 'user' }, version: '0.10.1' } as never;
+    if (path === '/api/auth/status') return { ok: true } as never;
+    throw new Error(`unexpected ${path}`);
+  };
+  try {
+    const inst = createInstance(db, cfg, { alias: 'roinst', browserBaseUrl: 'https://roinst.example.invalid' }, BASE);
+    const live = new NfLiveCredentialService(db, cfg, { clock: () => BASE, requestFn: mockReq, allowLoopback: true });
+    await live.bindWithToken(inst.id, { token: 'nfs_ro_synth', mcpAccessMode: 'readonly' });
+    // Enable all 5 global switches AND all 4 instance booleans, while keeping mcpAccessMode = 'readonly'.
+    live.updateMcpSettings({
+      writeEnabled: true,
+      gitWriteEnabled: true,
+      fileWriteEnabled: true,
+      fileDeleteEnabled: true,
+      browserEnabled: true,
+    });
+    live.updatePermissions(inst.id, {
+      mcpAccessMode: 'readonly',
+      allowGitWrite: true,
+      allowFileWrite: true,
+      allowFileDelete: true,
+      allowBrowser: true,
+    });
+
+    const expectTierError = (tier: 'session_write' | 'git_write' | 'file_write' | 'file_delete' | 'browser_control', code: NfLiveErrorCode) => {
+      try {
+        live.requireAuthorizedInstance(inst.id, tier);
+        throw new Error(`expected ${code} for ${tier}`);
+      } catch (err) {
+        expect(err).toBeInstanceOf(NfLiveError);
+        expect((err as NfLiveError).code).toBe(code);
+      }
+    };
+    expectTierError('session_write', 'WRITE_DISABLED');
+    expectTierError('git_write', 'GIT_WRITE_DISABLED');
+    expectTierError('file_write', 'FILE_WRITE_DISABLED');
+    expectTierError('file_delete', 'FILE_DELETE_DISABLED');
+    expectTierError('browser_control', 'BROWSER_DISABLED');
+
+    const ctx = { db, live, idempotency: new IdempotencyStore(db, live.clock), actor: 'test' };
+    const listOutcome = await dispatchMcpTool('nf_list_instances', { probeLive: false }, ctx);
+    expect(listOutcome.isError).toBeFalsy();
+    const listData = JSON.parse(listOutcome.text) as {
+      instances: Array<{ instanceId: string; permissions: Record<string, boolean> | null }>;
+    };
+    const item = listData.instances.find(i => i.instanceId === inst.id);
+    expect(item?.permissions).toEqual({
+      sessionWrite: false,
+      gitWrite: false,
+      fileWrite: false,
+      fileDelete: false,
+      browser: false,
+    });
+  } finally {
+    db.close();
   }
 });
