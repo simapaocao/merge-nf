@@ -449,9 +449,10 @@ export function nfRequest<T = unknown>(
     };
     if (u.protocol === 'https:') {
       reqOpts.rejectUnauthorized = true;
+      // Pass bareHost explicitly for IP upstreams: Bun's node:https falls back to Host header if servername is undefined.
       reqOpts.servername = target.upstreamHostHeader
         ? (target.upstreamHostHeader.split(':')[0] || bareHost).replace(/^\[|\]$/g, '')
-        : (isIP(bareHost) ? undefined : bareHost);
+        : bareHost;
       if (target.tlsMode === 'pinned' && target.tlsCaPem) {
         reqOpts.ca = target.tlsCaPem;
       }
