@@ -1,8 +1,18 @@
+import { NF_ATTENTION_TOOL, handleAttentionTool } from './attention';
+import { NF_BATCH_TOOL, handleBatchTool } from './batch';
+import { NF_CONTROL_TOOL, handleControlTool } from './control';
 import { LEGACY_NF_TOOLS, handleLegacyTool } from './legacy-tools';
+import { NF_SESSION_OPS_TOOL, handleSessionOpsTool } from './session-ops';
 import { errorOutcome, type McpToolContext, type McpToolDefinition, type McpToolOutcome } from './types';
 
 export function listAllMcpTools(): McpToolDefinition[] {
-  return [...LEGACY_NF_TOOLS];
+  return [
+    ...LEGACY_NF_TOOLS,
+    NF_ATTENTION_TOOL,
+    NF_SESSION_OPS_TOOL,
+    NF_BATCH_TOOL,
+    NF_CONTROL_TOOL,
+  ];
 }
 
 export async function dispatchMcpTool(
@@ -13,8 +23,13 @@ export async function dispatchMcpTool(
   const startedAt = Date.now();
   let outcome: McpToolOutcome;
   try {
-    const legacy = await handleLegacyTool(toolName, args, ctx);
-    outcome = legacy ?? {
+    const handled =
+      await handleLegacyTool(toolName, args, ctx) ??
+      await handleAttentionTool(toolName, args, ctx) ??
+      await handleSessionOpsTool(toolName, args, ctx) ??
+      await handleBatchTool(toolName, args, ctx) ??
+      await handleControlTool(toolName, args, ctx);
+    outcome = handled ?? {
       isError: true,
       errorCode: 'NOT_FOUND',
       text: JSON.stringify({ ok: false, errorCode: 'NOT_FOUND', message: `未知工具: ${toolName}` }),
