@@ -410,10 +410,20 @@ test('回归：nf_files 读操作省略 sessionId 时强制执行 validateReadOn
     }
     expect(upstreamCalled).toBe(false);
 
-    // Allowed absolute path under prefix succeeds
+    // Allowed absolute path under prefix succeeds (with ancestor symlink walk)
     const okRes = await dispatchMcpTool('nf_files', { action: 'browse', instance: 'roguard', path: '/srv/allowed/app' }, ctx);
     expect(okRes.isError).toBeFalsy();
     expect(upstreamCalled).toBe(true);
+
+    // Empty allowedRootPrefixes without sessionId MUST refuse unrestricted absolute read
+    live.updatePermissions(inst.id, { allowedRootPrefixes: [] });
+    upstreamCalled = false;
+    for (const action of ['browse', 'preview', 'edit_source', 'download_ticket'] as const) {
+      const refused = await dispatchMcpTool('nf_files', { action, instance: 'roguard', path: '/srv/allowed/app' }, ctx);
+      expect(refused.isError).toBe(true);
+      expect(refused.errorCode).toBe('PATH_REFUSED');
+    }
+    expect(upstreamCalled).toBe(false);
   } finally {
     db.close();
   }

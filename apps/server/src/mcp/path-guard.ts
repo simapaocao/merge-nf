@@ -123,15 +123,33 @@ export function validateReadOnlyPath(
     throw new NfLiveError('PATH_REFUSED', 403, '禁止读取凭据或敏感配置文件');
   }
 
-  if (allowedRootPrefixes.length > 0) {
-    const prefixAllowed = allowedRootPrefixes.some(
-      prefix => detectFlavor(prefix) === flavor && isContainedLexically(prefix, resolved, flavor),
+  if (allowedRootPrefixes.length === 0) {
+    throw new NfLiveError(
+      'PATH_REFUSED',
+      403,
+      '未指定 sessionId 且该实例未配置允许的根路径白名单 (allowedRootPrefixes)，拒绝无作用域绝对路径读取',
     );
-    if (!prefixAllowed) {
-      throw new NfLiveError('PATH_REFUSED', 403, '目标路径不在该实例允许的根路径白名单内');
-    }
+  }
+  const matchedPrefix = allowedRootPrefixes.find(
+    prefix => detectFlavor(prefix) === flavor && isContainedLexically(prefix, resolved, flavor),
+  );
+  if (!matchedPrefix) {
+    throw new NfLiveError('PATH_REFUSED', 403, '目标路径不在该实例允许的根路径白名单内');
   }
   return resolved;
+}
+
+export function validateReadOnlyPathWithRoot(
+  rawTarget: string,
+  allowedRootPrefixes: readonly string[] = [],
+): { rootPrefix: string; validated: ValidatedPath } {
+  const resolved = validateReadOnlyPath(rawTarget, allowedRootPrefixes);
+  const flavor = detectFlavor(resolved);
+  const rootPrefix = allowedRootPrefixes.find(
+    prefix => detectFlavor(prefix) === flavor && isContainedLexically(prefix, resolved, flavor),
+  )!;
+  const validated = resolveAndContainPath(rootPrefix, resolved, allowedRootPrefixes, { allowRoot: true });
+  return { rootPrefix, validated };
 }
 
 export interface BrowseEntry {

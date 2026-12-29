@@ -12,7 +12,7 @@ import {
   inspectAncestorsAndEntry,
   isDirectoryEmpty,
   resolveAndContainPath,
-  validateReadOnlyPath,
+  validateReadOnlyPathWithRoot,
   validateSimpleEntryName,
 } from './path-guard';
 import {
@@ -252,10 +252,15 @@ export async function handleGitFilesTool(
     if (sessionId) {
       const { cwd, allowedRootPrefixes } = await fetchNarratorCwd(ctx, selector, sessionId);
       const checked = resolveAndContainPath(cwd, targetPath, allowedRootPrefixes, { allowRoot: true });
+      await inspectAncestorsAndEntry(ctx, selector, cwd, checked, { requireTargetExists: false, rejectSymlinkTarget: true });
       queryPath = checked.canonicalPath;
     } else {
       const auth = ctx.live.requireAuthorizedInstance(selector, 'read');
-      queryPath = validateReadOnlyPath(targetPath, auth.allowedRootPrefixes);
+      const { rootPrefix, validated } = validateReadOnlyPathWithRoot(targetPath, auth.allowedRootPrefixes);
+      if (validated.relPosix) {
+        await inspectAncestorsAndEntry(ctx, selector, rootPrefix, validated, { requireTargetExists: false, rejectSymlinkTarget: true });
+      }
+      queryPath = validated.canonicalPath;
     }
     const qs = new URLSearchParams({ path: queryPath });
     if (args.showHidden === true) qs.set('showHidden', '1');
@@ -275,7 +280,9 @@ export async function handleGitFilesTool(
       queryPath = checked.canonicalPath;
     } else {
       const auth = ctx.live.requireAuthorizedInstance(selector, 'read');
-      queryPath = validateReadOnlyPath(targetPath, auth.allowedRootPrefixes);
+      const { rootPrefix, validated } = validateReadOnlyPathWithRoot(targetPath, auth.allowedRootPrefixes);
+      await inspectAncestorsAndEntry(ctx, selector, rootPrefix, validated, { requireTargetExists: false, rejectSymlinkTarget: true });
+      queryPath = validated.canonicalPath;
     }
     const endpoint = action === 'edit_source' ? '/api/fs/edit-source' : '/api/fs/preview';
     const res = await authorizedRequest(ctx, selector, 'read', 'GET', `${endpoint}?path=${encodeURIComponent(queryPath)}`);
@@ -299,7 +306,9 @@ export async function handleGitFilesTool(
       queryPath = checked.canonicalPath;
     } else {
       const auth = ctx.live.requireAuthorizedInstance(selector, 'read');
-      queryPath = validateReadOnlyPath(targetPath, auth.allowedRootPrefixes);
+      const { rootPrefix, validated } = validateReadOnlyPathWithRoot(targetPath, auth.allowedRootPrefixes);
+      await inspectAncestorsAndEntry(ctx, selector, rootPrefix, validated, { requireTargetExists: false, rejectSymlinkTarget: true });
+      queryPath = validated.canonicalPath;
     }
     const res = await authorizedRequest(ctx, selector, 'read', 'POST', '/api/fs/download-ticket', { body: { path: queryPath } });
     return jsonOutcome({ instance: res.alias, instanceId: res.instanceId, path: queryPath, ticket: res.data }, { action, instanceId: res.instanceId, targetId: queryPath, permissionTier: 'read' });
@@ -382,16 +391,20 @@ export async function handleGitFilesTool(
     await inspectAncestorsAndEntry(ctx, selector, cwd, checked, { requireTargetExists: false });
 
     // Fetch current state remotely via /api/fs/edit-source (NEVER local readFile!).
+    // Only NOT_FOUND proves absence; any 413/415/hash-unavailable error refuses blind overwrite.
     let baseHash: string | undefined;
     try {
       const existing = await authorizedRequest<{ hash?: string }>(ctx, selector, 'read', 'GET', `/api/fs/edit-source?path=${encodeURIComponent(checked.canonicalPath)}`);
       if (args.overwrite !== true) {
         throw new NfLiveError('CONFLICT', 409, `文件已存在: ${checked.canonicalPath}；如需覆写请显式传 overwrite: true`);
       }
-      baseHash = existing.data?.hash;
+      if (!existing.data?.hash) {
+        throw new NfLiveError('CONFLICT', 409, `无法获取现有文件哈希，已拒绝盲目覆盖: ${checked.canonicalPath}`);
+      }
+      baseHash = existing.data.hash;
     } catch (err) {
       if (err instanceof NfLiveError && err.code === 'CONFLICT') throw err;
-      if (!(err instanceof NfLiveError && (err.code === 'NOT_FOUND' || err.code === 'VALIDATION_ERROR'))) throw err;
+      if (!(err instanceof NfLiveError && err.code === 'NOT_FOUND')) throw err;
     }
 
     const res = await authorizedRequest(ctx, selector, 'file_write', 'POST', '/api/fs/write', {
@@ -523,10 +536,13 @@ export async function handleGitFilesTool(
       if (args.overwrite !== true) {
         throw new NfLiveError('CONFLICT', 409, `原路径已有新文件，避免覆盖；如需强制恢复请传 overwrite: true`);
       }
-      baseHash = existing.data?.hash;
+      if (!existing.data?.hash) {
+        throw new NfLiveError('CONFLICT', 409, `无法获取现有文件哈希，已拒绝盲目覆盖恢复: ${checked.canonicalPath}`);
+      }
+      baseHash = existing.data.hash;
     } catch (err) {
       if (err instanceof NfLiveError && err.code === 'CONFLICT') throw err;
-      if (!(err instanceof NfLiveError && (err.code === 'NOT_FOUND' || err.code === 'VALIDATION_ERROR'))) throw err;
+      if (!(err instanceof NfLiveError && err.code === 'NOT_FOUND')) throw err;
     }
 
     const res = await authorizedRequest(ctx, selector, 'file_write', 'POST', '/api/fs/write', {
