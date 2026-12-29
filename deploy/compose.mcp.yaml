@@ -1,0 +1,34 @@
+# Optional Docker Compose overlay for enabling Merge NF's internal Streamable HTTP MCP listener.
+# NOT enabled by default and NOT deployed in Phases 1-3 (Phase 4 reference template only).
+#
+# Usage in Phase 4 (after backing up hub.sqlite & mcp_hub config):
+#   docker compose -f deploy/compose.yaml -f deploy/compose.mcp.yaml up -d
+#
+# Never expose port 17901 to the host or public internet. Only attach `mcp_nf_internal`
+# between `nf-workbench-hub` and `mcp-hub-gateway`.
+
+services:
+  hub:
+    environment:
+      MCP_ENABLED: "1"
+      MCP_BIND_HOST: "0.0.0.0"
+      MCP_PORT: "17901"
+      MCP_SERVICE_TOKEN_FILE: "/run/secrets/nf_mcp_service_token"
+      MCP_ALLOWED_PEERS: "${MCP_ALLOWED_PEERS:-127.0.0.1,172.30.0.0/16}"
+      SEAL_KEY_PATH: "/data/seal.key"
+      # 12 hours keep-alive to maximize NarraFork's 30-day absolute hard ceiling.
+      NF_LIVE_CHECK_INTERVAL_MS: "${NF_LIVE_CHECK_INTERVAL_MS:-43200000}"
+    secrets:
+      - nf_mcp_service_token
+    networks:
+      mcp_nf_internal: {}
+
+networks:
+  mcp_nf_internal:
+    name: mcp_nf_internal
+    internal: true
+
+secrets:
+  nf_mcp_service_token:
+    # Mode 0600 file containing 1 (or 2 for rotation) >=32-char random tokens. Never commit.
+    file: ${NF_MCP_SERVICE_TOKEN_FILE_HOST:?Set NF_MCP_SERVICE_TOKEN_FILE_HOST in Phase 4 env}

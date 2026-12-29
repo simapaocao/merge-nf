@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { SESSION_GROUP_PREVIEW, changesWithInstancesSchema, gatewayStateSchema, instanceActivitySchema, instancesSchema, overviewSchema, pluginPackageInfoSchema, projectsSchema, routes, sessionGroupsSchema, sessionsSchema, type ChangesWithInstances, type SessionGroup, type SessionStatus } from '@nf-hub/protocol';
+import { SESSION_GROUP_PREVIEW, changesWithInstancesSchema, gatewayStateSchema, instanceActivitySchema, instancesSchema, liveCredentialsListSchema, mcpAuditLogsSchema, mcpSettingsSchema, overviewSchema, pluginPackageInfoSchema, projectsSchema, routes, sessionGroupsSchema, sessionsSchema, type ChangesWithInstances, type SessionGroup, type SessionStatus } from '@nf-hub/protocol';
 import { api } from '../lib/api';
 import { ApiError, type ClientErrorCode } from '../lib/errors';
 import { privateKey, useAppState } from './useAppState';
@@ -39,6 +39,9 @@ function usePrivateQuery<T>(kind:string,path:string,schema:Schema<T>,enabled=tru
 export function useInstances() {return usePrivateQuery('instances',routes.instances,instancesSchema);}
 export function useGateway() {return usePrivateQuery('gateway',routes.gateway,gatewayStateSchema);}
 export function usePluginPackage() {return usePrivateQuery('pluginPackage',routes.pluginPackage,pluginPackageInfoSchema);}
+export function useLiveCredentials() {return usePrivateQuery('liveCredentials',routes.liveCredentials,liveCredentialsListSchema);}
+export function useMcpSettings() {return usePrivateQuery('mcpSettings',routes.mcpSettings,mcpSettingsSchema);}
+export function useMcpAuditLogs(limit = 30, enabled = false) {return usePrivateQuery('mcpAuditLogs',`${routes.mcpAuditLogs}?limit=${limit}`,mcpAuditLogsSchema,enabled);}
 export function useOverview() {return usePrivateQuery('overview',routes.overview,overviewSchema);}
 export function useSessions(filters:SessionFilters) {return usePrivateQuery('sessions',sessionsPath(filters),sessionsSchema);}
 /** Tab-bar statistics: per instance, independent of the current list filters. */

@@ -19,7 +19,7 @@ VERSION = "0.1.0"
 PLUGIN_VERSION = "0.1.5"
 NAME = f"nf-workbench-{VERSION}"
 ROOT = Path(__file__).absolute().parent.parent
-MAX_MEMBERS = 192
+MAX_MEMBERS = 224
 MAX_FILE = 4 * 1024 * 1024
 MAX_TOTAL = 16 * 1024 * 1024
 MAX_ARCHIVE = 8 * 1024 * 1024
@@ -35,19 +35,26 @@ TEXT_GROUPS = {
     "apps/server/src": (
         "activity.ts", "app.ts", "auth.ts", "backup.ts", "cli.ts", "config.ts", "connection.ts",
         "connector-routes.ts", "dashboard.ts", "db.ts", "errors.ts", "gateway.ts", "http-types.ts",
-        "instances.ts", "limits.ts", "main.ts", "migrations.ts", "pairing.ts", "plugin-package.ts",
+        "import-dot-bindings.ts", "instances.ts", "limits.ts", "main.ts", "migrations.ts",
+        "nf-live-client.ts", "nf-live-credentials.ts", "pairing.ts", "plugin-package.ts", "seal.ts",
         "session-metadata.ts", "static.ts", "sync.ts", "web-routes.ts",
+    ),
+    "apps/server/src/mcp": (
+        "attention.ts", "batch.ts", "control.ts", "env-catalog.ts", "git-files.ts",
+        "idempotency.ts", "legacy-tools.ts", "path-guard.ts", "registry.ts", "server.ts",
+        "session-ops.ts", "types.ts",
     ),
     "apps/server/test": (
         "activity.test.ts", "auth-http.test.ts", "dashboard.test.ts", "fixture.ts", "gateway.test.ts", "groups.test.ts", "instances.test.ts",
-        "limits.test.ts", "recovery.test.ts", "session-metadata.test.ts", "static.test.ts", "sync.test.ts",
+        "limits.test.ts", "mcp-phase1.test.ts", "mcp-phase2.test.ts", "mcp-phase3.test.ts",
+        "nf-live-credentials.test.ts", "recovery.test.ts", "session-metadata.test.ts", "static.test.ts", "sync.test.ts",
     ),
     "apps/web": ("package.json", "index.html", "tsconfig.json", "vite.config.ts"),
     "apps/web/public": ("theme-init.js",),
     "apps/web/src": ("App.tsx", "main.tsx", "styles.css"),
     "apps/web/src/components": (
         "AppearanceMenu.tsx", "Common.tsx", "ConnectionPathGuide.tsx", "HttpAccessGuide.tsx",
-        "Icon.tsx", "InstanceEditor.tsx", "InstanceTabs.tsx", "OverviewCards.tsx", "PairingDialog.tsx",
+        "Icon.tsx", "InstanceEditor.tsx", "InstanceTabs.tsx", "LiveCredentialModal.tsx", "OverviewCards.tsx", "PairingDialog.tsx",
         "SessionCards.css", "SessionCards.tsx", "httpFrontAddress.ts",
     ),
     "apps/web/src/hooks": ("useAppearance.ts", "useAppState.tsx", "useData.ts", "useTabActivity.ts"),
@@ -64,7 +71,7 @@ TEXT_GROUPS = {
         "session-cards.test.tsx", "sharefile-download.test.js", "split-layout.test.tsx",
     ),
     "packages/protocol": ("package.json",),
-    "packages/protocol/src": ("activity.ts", "connector.ts", "constants.ts", "index.ts", "session-metadata.ts", "summary.ts", "url.ts", "web.ts"),
+    "packages/protocol/src": ("activity.ts", "connector.ts", "constants.ts", "index.ts", "mcp.ts", "session-metadata.ts", "summary.ts", "url.ts", "web.ts"),
     "packages/protocol/test": ("contract.test.ts", "url.test.ts"),
     "packages/nf-connector": ("package.json", "manifest.json", "tsconfig.json"),
     "packages/nf-connector/src": (
@@ -78,8 +85,8 @@ TEXT_GROUPS = {
         "ephemeral-pki.ts", "fixtures.ts", "host-transport.test.ts", "session-metadata.test.ts",
     ),
     "deploy": (
-        ".env.example", "Caddy.Dockerfile", "Caddyfile", "Caddyfile.nf.example", "compose.public.yaml",
-        "compose.yaml", "Dockerfile", "hub.sh", "nf-pwa-download.js", "package-release.py",
+        ".env.example", "Caddy.Dockerfile", "Caddyfile", "Caddyfile.nf.example", "compose.mcp.yaml",
+        "compose.public.yaml", "compose.yaml", "Dockerfile", "hub.sh", "nf-pwa-download.js", "package-release.py",
     ),
     # Public device-side templates. They are the single source inlined into the web
     # bundle by Vite `?raw`, so the release must carry them verbatim. All three are
