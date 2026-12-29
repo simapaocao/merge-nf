@@ -1,13 +1,37 @@
 import { z } from 'zod';
-import { changesQuerySchema, createInstanceSchema, loginSchema, probeTlsRequestSchema, projectsQuerySchema, routes, sessionGroupsQuerySchema, sessionsQuerySchema, updateInstanceSchema, upsertGatewayRouteSchema } from '@nf-hub/protocol';
+import {
+  changesQuerySchema,
+  createInstanceSchema,
+  createInstanceWithGatewaySchema,
+  deleteInstanceQuerySchema,
+  loginSchema,
+  probeTlsRequestSchema,
+  projectsQuerySchema,
+  routes,
+  sessionGroupsQuerySchema,
+  sessionsQuerySchema,
+  updateInstanceSchema,
+  updateInstanceWithGatewaySchema,
+  upsertGatewayRouteSchema,
+} from '@nf-hub/protocol';
 import { login, logout, renewSession, sessionCookie, verifyCsrf, verifyOrigin, webSession } from './auth';
 import { changes, instanceActivity, overview, projects, sessionGroups, sessions } from './dashboard';
 import { fail, validated } from './errors';
-import { deleteGatewayRoute, probeUpstreamTls, readGatewayState, upsertGatewayRoute } from './gateway';
+import {
+  createInstanceWithGateway,
+  createRouteLookup,
+  deleteGatewayRoute,
+  deleteInstanceWithGateway,
+  probeUpstreamTls,
+  readGatewayState,
+  updateInstanceWithGateway,
+  upsertGatewayRoute,
+} from './gateway';
 import { noBody, queryParams, type Router, type Services } from './http-types';
-import { createInstance, deleteInstance, instanceDto, instanceRecord, listInstances, updateInstance } from './instances';
+import { instanceDto, instanceRecord, listInstances } from './instances';
 import { readJson } from './limits';
 import { issueCode, revoke } from './pairing';
+import { publicPluginPackageInfo } from './plugin-package';
 
 export function webRoutes(app: Router, {db,config,clock,admission}: Services) {
   app.post(routes.login, async c => {
@@ -29,17 +53,31 @@ export function webRoutes(app: Router, {db,config,clock,admission}: Services) {
   });
   app.get(routes.me,c => { const {username,csrfToken} = c.get('session'); return c.json({username,csrfToken}); });
   app.post(routes.logout,c => { noBody(c); logout(db,c.get('session'),clock()); c.header('Set-Cookie',sessionCookie(config,'',true,clock())); return c.body(null,204); });
-  app.get(routes.instances,c => c.json(listInstances(db,clock())));
-  app.get(`${routes.instances}/:id`,c => c.json(instanceDto(instanceRecord(db,validated(z.uuid(),c.req.param('id'))),clock())));
+  app.get(routes.instances,c => c.json(listInstances(db,clock(),createRouteLookup(config))));
+  app.get(`${routes.instances}/:id`,c => c.json(instanceDto(instanceRecord(db,validated(z.uuid(),c.req.param('id'))),clock(),createRouteLookup(config))));
   app.post(routes.instances,async c => {
     const data = validated(createInstanceSchema,await readJson(c.req.raw)); webSession(db,config,c.req.raw,clock());
-    return c.json(createInstance(db,config,data,clock()),201);
+    return c.json(await createInstanceWithGateway(db,config,{instance:data},clock()),201);
+  });
+  app.post(routes.instancesWithGateway,async c => {
+    const data = validated(createInstanceWithGatewaySchema,await readJson(c.req.raw,131_072)); webSession(db,config,c.req.raw,clock());
+    return c.json(await createInstanceWithGateway(db,config,data,clock()),201);
   });
   app.patch(`${routes.instances}/:id`,async c => {
     const id = validated(z.uuid(),c.req.param('id')), data = validated(updateInstanceSchema,await readJson(c.req.raw));
-    webSession(db,config,c.req.raw,clock()); return c.json(updateInstance(db,config,id,data,clock()));
+    webSession(db,config,c.req.raw,clock()); return c.json(await updateInstanceWithGateway(db,config,id,{instance:data},clock()));
   });
-  app.delete(`${routes.instances}/:id`,c => { noBody(c); deleteInstance(db,validated(z.uuid(),c.req.param('id')),clock()); return c.body(null,204); });
+  app.patch(`${routes.instances}/:id/with-gateway`,async c => {
+    const id = validated(z.uuid(),c.req.param('id')), data = validated(updateInstanceWithGatewaySchema,await readJson(c.req.raw,131_072));
+    webSession(db,config,c.req.raw,clock()); return c.json(await updateInstanceWithGateway(db,config,id,data,clock()));
+  });
+  app.delete(`${routes.instances}/:id`,async c => {
+    noBody(c);
+    const id = validated(z.uuid(),c.req.param('id'));
+    const { removeGatewayRoute } = validated(deleteInstanceQuerySchema, queryParams(c));
+    await deleteInstanceWithGateway(db,config,id,removeGatewayRoute === '1',clock());
+    return c.body(null,204);
+  });
   app.post(`${routes.instances}/:id/pairing`,c => { noBody(c); return c.json(issueCode(db,validated(z.uuid(),c.req.param('id')),clock()),201); });
   app.post(`${routes.instances}/:id/revoke`,c => { noBody(c); return c.json(revoke(db,validated(z.uuid(),c.req.param('id')),clock())); });
   app.get(routes.overview,c => c.json(overview(db,clock())));
@@ -47,13 +85,14 @@ export function webRoutes(app: Router, {db,config,clock,admission}: Services) {
   app.get(routes.instanceActivity,c => { validated(z.strictObject({}),queryParams(c)); return c.json(instanceActivity(db,clock())); });
   app.get(routes.sessionGroups,c => c.json(sessionGroups(db,validated(sessionGroupsQuerySchema,queryParams(c)),clock())));
   app.get(routes.projects,c => c.json(projects(db,validated(projectsQuerySchema,queryParams(c)))));
-  app.get(routes.gateway,c => c.json(readGatewayState(config)));
+  app.get(routes.pluginPackage,c => { validated(z.strictObject({}),queryParams(c)); return c.json(publicPluginPackageInfo(config)); });
+  app.get(routes.gateway,c => c.json(readGatewayState(config,db)));
   app.put('/api/gateway/routes/:subdomain',async c => {
     const data = validated(upsertGatewayRouteSchema,await readJson(c.req.raw,131_072));
     webSession(db,config,c.req.raw,clock());
-    return c.json(upsertGatewayRoute(config,c.req.param('subdomain'),data,clock()));
+    return c.json(await upsertGatewayRoute(config,c.req.param('subdomain'),data,clock(),db));
   });
-  app.delete('/api/gateway/routes/:subdomain',c => { noBody(c); deleteGatewayRoute(config,c.req.param('subdomain')); return c.body(null,204); });
+  app.delete('/api/gateway/routes/:subdomain',async c => { noBody(c); await deleteGatewayRoute(config,c.req.param('subdomain'),db); return c.body(null,204); });
   app.post(routes.gatewayProbeTls,async c => {
     admission.rate('gateway-probe',20,60_000);
     const data = validated(probeTlsRequestSchema,await readJson(c.req.raw,8192));
@@ -63,11 +102,12 @@ export function webRoutes(app: Router, {db,config,clock,admission}: Services) {
   app.get(routes.changes,c => {
     const {instances} = validated(changesQuerySchema,queryParams(c));
     const tags = c.req.header('If-None-Match')?.split(',').map(t => t.trim().replace(/^W\//,''));
+    const lookup = instances ? createRouteLookup(config) : undefined;
     return db.transaction(() => {
       const now = clock(), result = changes(db,now), etag = `"${instances ? 'instances:' : ''}${result.version}"`;
       c.header('ETag',etag);
       if (tags?.includes(etag) || tags?.includes('*')) return c.body(null,304);
-      return c.json(instances ? {...result,instances:listInstances(db,now).items} : result);
+      return c.json(instances ? {...result,instances:listInstances(db,now,lookup).items} : result);
     })();
   });
 }

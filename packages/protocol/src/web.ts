@@ -17,7 +17,29 @@ export const freshnessSchema = z.enum(['never','fresh','stale']);
 const displayFields = { alias: plainText(80).trim().min(1), group: plainText(80), color: z.string().regex(/^#[A-Fa-f0-9]{6}$/), order: z.number().int().min(-1_000_000).max(1_000_000), favorite: z.boolean(), browserBaseUrl: z.string().min(1).max(2048), embedStatus: embedStatusSchema };
 export const createInstanceSchema = z.strictObject({ ...displayFields, group: displayFields.group.default(''), color: displayFields.color.default('#396B78'), order: displayFields.order.default(0), favorite: displayFields.favorite.default(false), embedStatus: embedStatusSchema.default('unverified') });
 export const updateInstanceSchema = z.strictObject(displayFields).partial().refine(x => Object.keys(x).length > 0);
-export const instanceSchema = z.strictObject({ ...displayFields, id: z.uuid(), generation: z.number().int().nonnegative(), scope: scopeSchema, connection: connectionSchema, freshness: freshnessSchema, lastContactAt: timeSchema.nullable(), lastSuccessAt: timeSchema.nullable(), lastError: failureCodeSchema.nullable(), sessionCount: z.number().int().nonnegative().nullable(), connectorVersion: z.string().nullable(), nfVersion: z.string().nullable(), capabilities: capabilitiesSchema.nullable() });
+export const embedVerificationBasisSchema = z.enum(['current', 'legacy']);
+export type EmbedVerificationBasis = z.infer<typeof embedVerificationBasisSchema>;
+export const versionSourceSchema = z.enum(['pairing', 'heartbeat']);
+export type VersionSource = z.infer<typeof versionSourceSchema>;
+export const instanceSchema = z.strictObject({
+  ...displayFields,
+  id: z.uuid(),
+  generation: z.number().int().nonnegative(),
+  scope: scopeSchema,
+  connection: connectionSchema,
+  freshness: freshnessSchema,
+  lastContactAt: timeSchema.nullable(),
+  lastSuccessAt: timeSchema.nullable(),
+  lastError: failureCodeSchema.nullable(),
+  sessionCount: z.number().int().nonnegative().nullable(),
+  connectorVersion: z.string().nullable(),
+  nfVersion: z.string().nullable(),
+  capabilities: capabilitiesSchema.nullable(),
+  embedVerificationBasis: embedVerificationBasisSchema.nullable().optional(),
+  connectorVersionSource: versionSourceSchema.nullable().optional(),
+  connectorVersionReportedAt: timeSchema.nullable().optional(),
+  nfVersionReportedAt: timeSchema.nullable().optional(),
+});
 export type Instance = z.infer<typeof instanceSchema>;
 export type CreateInstance = z.input<typeof createInstanceSchema>;
 export type UpdateInstance = z.infer<typeof updateInstanceSchema>;
@@ -118,12 +140,21 @@ export const gatewayRouteSchema = z.strictObject({
   tlsFingerprintSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().default(null),
   tlsSubject: z.string().max(512).nullable().default(null),
   updatedAt: timeSchema,
+  boundInstanceId: z.uuid().nullable().optional(),
 });
 export type GatewayRoute = z.infer<typeof gatewayRouteSchema>;
+export const gatewayPendingRecoverySchema = z.strictObject({
+  opId: z.string().min(1).max(128),
+  subdomain: gatewaySubdomainSchema,
+  instanceId: z.uuid().nullable(),
+  createdAt: timeSchema,
+});
+export type GatewayPendingRecovery = z.infer<typeof gatewayPendingRecoverySchema>;
 export const gatewayStateSchema = z.strictObject({
   enabled: z.boolean(),
   baseDomain: z.string().nullable(),
   routes: z.array(gatewayRouteSchema),
+  pendingRecoveries: z.array(gatewayPendingRecoverySchema).optional(),
 });
 export type GatewayState = z.infer<typeof gatewayStateSchema>;
 export const upsertGatewayRouteSchema = z.strictObject({
@@ -131,8 +162,34 @@ export const upsertGatewayRouteSchema = z.strictObject({
   upstreamHostHeader: z.string().min(1).max(255).nullable().optional(),
   tlsCaPem: z.string().max(65536).nullable().optional(),
   keepExistingCa: z.boolean().optional(),
+  instanceId: z.uuid().nullable().optional(),
+  reuseUnbound: z.boolean().optional(),
+  expectedUpdatedAt: timeSchema.nullable().optional(),
 });
 export type UpsertGatewayRoute = z.input<typeof upsertGatewayRouteSchema>;
+export const gatewayRouteSaveInputSchema = z.strictObject({
+  subdomain: gatewaySubdomainSchema,
+  upstreamUrl: z.string().min(1).max(2048),
+  upstreamHostHeader: z.string().min(1).max(255).nullable().optional(),
+  tlsCaPem: z.string().max(65536).nullable().optional(),
+  keepExistingCa: z.boolean().optional(),
+  reuseUnbound: z.boolean().optional(),
+  expectedUpdatedAt: timeSchema.nullable().optional(),
+});
+export type GatewayRouteSaveInput = z.input<typeof gatewayRouteSaveInputSchema>;
+export const createInstanceWithGatewaySchema = z.strictObject({
+  instance: createInstanceSchema,
+  gatewayRoute: gatewayRouteSaveInputSchema.nullable().optional(),
+});
+export type CreateInstanceWithGateway = z.input<typeof createInstanceWithGatewaySchema>;
+export const updateInstanceWithGatewaySchema = z.strictObject({
+  instance: updateInstanceSchema,
+  gatewayRoute: gatewayRouteSaveInputSchema.nullable().optional(),
+});
+export type UpdateInstanceWithGateway = z.input<typeof updateInstanceWithGatewaySchema>;
+export const deleteInstanceQuerySchema = z.strictObject({
+  removeGatewayRoute: z.literal('1').optional(),
+});
 export const probeTlsRequestSchema = z.strictObject({
   upstreamUrl: z.string().min(1).max(2048),
 });
@@ -146,3 +203,12 @@ export const probeTlsResponseSchema = z.strictObject({
   chainCount: z.number().int().min(1).max(10),
 });
 export type ProbeTlsResponse = z.infer<typeof probeTlsResponseSchema>;
+export const pluginPackageInfoSchema = z.strictObject({
+  available: z.boolean(),
+  version: z.string().max(64).nullable(),
+  filename: z.string().max(128).nullable(),
+  downloadPath: z.string().max(512).nullable(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  size: z.number().int().nonnegative().nullable(),
+});
+export type PluginPackageInfo = z.infer<typeof pluginPackageInfoSchema>;

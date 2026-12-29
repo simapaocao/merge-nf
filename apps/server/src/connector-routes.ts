@@ -1,10 +1,10 @@
-import { ACTIVITY_SNAPSHOT_ROUTE, SESSION_METADATA_ROUTE, LIMITS, failedRequestSchema, routes, runRequestSchema } from '@nf-hub/protocol';
+import { ACTIVITY_SNAPSHOT_ROUTE, HEARTBEAT_ROUTE, SESSION_METADATA_ROUTE, LIMITS, failedRequestSchema, heartbeatRequestSchema, routes, runRequestSchema } from '@nf-hub/protocol';
 import { receiveActivity } from './activity';
 import { fail, validated } from './errors';
 import type { Router, Services } from './http-types';
 import { readJson } from './limits';
 import { bearerHash, claim, credential } from './pairing';
-import { acceptSnapshot, failRun, startRun } from './sync';
+import { acceptSnapshot, failRun, receiveHeartbeat, startRun } from './sync';
 import { receiveSessionMetadata } from './session-metadata';
 
 function runNumber(text: string) {
@@ -26,6 +26,11 @@ export function connectorRoutes(app: Router, {db,clock,admission}: Services) {
   app.post(routes.runs, async c => {
     admission.rate(`runs:${c.get('instanceId')}`,12,60_000);
     return c.json(startRun(db,c.get('tokenHash'),validated(runRequestSchema,await readJson(c.req.raw,1024)),clock()),201);
+  });
+  app.post(HEARTBEAT_ROUTE, async c => {
+    admission.rate(`heartbeat:${c.get('instanceId')}`,20,60_000);
+    const data = validated(heartbeatRequestSchema,await readJson(c.req.raw,2048));
+    return c.json(receiveHeartbeat(db,c.get('tokenHash'),data,clock()));
   });
   app.post(`${routes.runs}/:id/snapshot`, async c => {
     const id = runNumber(c.req.param('id'));

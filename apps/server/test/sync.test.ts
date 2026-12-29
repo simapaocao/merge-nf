@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import type { Database } from 'bun:sqlite';
-import { LIMITS, sessionsQuerySchema } from '@nf-hub/protocol';
+import { LIMITS, PROTOCOL_VERSION, sessionsQuerySchema } from '@nf-hub/protocol';
 import { openDatabase } from '../src/db';
 import { overview, sessions } from '../src/dashboard';
-import { deleteInstance, instanceRecord } from '../src/instances';
+import { deleteInstance, instanceDto, instanceRecord } from '../src/instances';
 import { claim, issueCode, revoke } from '../src/pairing';
-import { acceptSnapshot, failRun } from '../src/sync';
+import { acceptSnapshot, failRun, receiveHeartbeat } from '../src/sync';
 import { BASE, makeActor, packet, publish, run, summary } from './fixture';
 
 let db: Database;
@@ -69,4 +69,105 @@ test('新轮和删除操作均阻止迟到包，另一实例同轮不受影响',
   const packet2=await packet(a,latest.runId,[]); deleteInstance(db,a.id,BASE);
   await expect(acceptSnapshot(db,a.hash,latest.runId,packet2,()=>BASE)).rejects.toMatchObject({code:'UNAUTHENTICATED'});
   expect(readIds()).toEqual(['other']);
+});
+
+test('S3: 300 秒同步间隔配合 60 秒独立心跳保持联络正常，摘要满 120 秒过期；停报后满 180 秒仍在线、超 180 秒才失联', async () => {
+  const a = makeActor(db, 'alpha', BASE);
+  await publish(db, a, [summary('working-1', { status: 'working' })], BASE);
+
+  // Open an in-progress base run at BASE+30s to prove heartbeats never close or replace open sync runs or bump runSeq
+  const open = run(db, a, BASE + 30_000);
+  const seqBefore = instanceRecord(db, a.id).runSeq;
+
+  for (const offset of [60_000, 120_000, 180_000, 240_000]) {
+    const receipt = receiveHeartbeat(
+      db,
+      a.hash,
+      { protocolVersion: PROTOCOL_VERSION, generation: a.generation, connectorVersion: '0.1.4', intervalMs: 300_000 },
+      BASE + offset,
+    );
+    expect(receipt).toEqual({ protocolVersion: PROTOCOL_VERSION, generation: a.generation, receivedAt: BASE + offset });
+  }
+  expect(instanceRecord(db, a.id).runSeq).toBe(seqBefore);
+  expect(instanceRecord(db, a.id).lastSuccessAt).toBe(BASE);
+  expect(instanceRecord(db, a.id).lastContactAt).toBe(BASE + 240_000);
+
+  // At 181s (and 241s), snapshot (>120s) is stale, but heartbeat kept contact alive; stale running counts are NOT reported as freshCounts
+  const at241s = instanceDto(instanceRecord(db, a.id), BASE + 241_000);
+  expect(at241s.connection).toBe('connected');
+  expect(at241s.freshness).toBe('stale');
+  expect(overview(db, BASE + 241_000)).toMatchObject({ connectedInstances: 1, staleSessions: 1, freshCounts: null });
+
+  // Open run from BASE+30s is still valid before its own expiry (was not closed by heartbeats)
+  const runRow = db.query('SELECT state, runId FROM sync_runs WHERE instanceId = ?').get(a.id) as { state: string; runId: number };
+  expect(runRow).toEqual({ state: 'open', runId: open.runId });
+
+  // Stop all heartbeats after BASE + 240_000: exact +180_000ms boundary stays connected; +180_001ms becomes lost
+  const exactBoundary = BASE + 240_000 + LIMITS.lostMs;
+  expect(instanceDto(instanceRecord(db, a.id), exactBoundary).connection).toBe('connected');
+  expect(instanceDto(instanceRecord(db, a.id), exactBoundary + 1).connection).toBe('lost');
+});
+
+test('S4 & V1: 同轮重试不推迟成功时间，新轮更新时间，心跳不清除错误；保留凭据升级刷新版本来源且撤销清空版本', async () => {
+  // Old 0.1.2 plugin pairs without nfVersion
+  const a = makeActor(db, 'legacy', BASE);
+  db.query("UPDATE instances SET connectorVersion = '0.1.2', connectorVersionSource = 'pairing', connectorVersionReportedAt = ? WHERE id = ?")
+    .run(BASE, a.id);
+
+  const initialDto = instanceDto(instanceRecord(db, a.id), BASE);
+  expect(initialDto).toMatchObject({
+    connectorVersion: '0.1.2',
+    connectorVersionSource: 'pairing',
+    connectorVersionReportedAt: BASE,
+    nfVersion: null,
+    nfVersionReportedAt: null,
+  });
+
+  // S4: Same-run duplicate retry vs new-run identical snapshot
+  const r1 = run(db, a, BASE + 1_000);
+  const p1 = await packet(a, r1.runId, [summary('same')]);
+  await acceptSnapshot(db, a.hash, r1.runId, p1, () => BASE + 1_000);
+  const dup = await acceptSnapshot(db, a.hash, r1.runId, p1, () => BASE + 5_000);
+  expect(dup.duplicate).toBe(true);
+  expect(instanceRecord(db, a.id).lastSuccessAt).toBe(BASE + 1_000);
+  expect(instanceRecord(db, a.id).lastContactAt).toBe(BASE + 5_000);
+
+  const r2 = run(db, a, BASE + 10_000);
+  const p2 = await packet(a, r2.runId, [summary('same')]);
+  await acceptSnapshot(db, a.hash, r2.runId, p2, () => BASE + 10_000);
+  expect(instanceRecord(db, a.id).lastSuccessAt).toBe(BASE + 10_000);
+
+  // Fail round r3, then send upgraded heartbeat: heartbeat updates version & contact ONLY, never clears lastError or extends lastSuccessAt
+  const r3 = run(db, a, BASE + 20_000);
+  failRun(db, a.hash, r3.runId, { protocolVersion: 1, generation: a.generation, runId: r3.runId, errorCode: 'QUERY_FAILED' }, BASE + 21_000);
+  expect(instanceRecord(db, a.id).lastError).toBe('QUERY_FAILED');
+
+  receiveHeartbeat(
+    db,
+    a.hash,
+    { protocolVersion: 1, generation: a.generation, connectorVersion: '0.1.4', nfVersion: '0.9.15', intervalMs: 30_000 },
+    BASE + 25_000,
+  );
+  const afterHb = instanceDto(instanceRecord(db, a.id), BASE + 25_000);
+  expect(afterHb).toMatchObject({
+    lastContactAt: BASE + 25_000,
+    lastSuccessAt: BASE + 10_000,
+    lastError: 'QUERY_FAILED',
+    connectorVersion: '0.1.4',
+    connectorVersionSource: 'heartbeat',
+    connectorVersionReportedAt: BASE + 25_000,
+    nfVersion: '0.9.15',
+    nfVersionReportedAt: BASE + 25_000,
+  });
+
+  // Revoke clears all version metadata so re-pairing never inherits previous generation's versions
+  revoke(db, a.id, BASE + 30_000);
+  const afterRevoke = instanceDto(instanceRecord(db, a.id), BASE + 30_000);
+  expect(afterRevoke).toMatchObject({
+    connectorVersion: null,
+    connectorVersionSource: null,
+    connectorVersionReportedAt: null,
+    nfVersion: null,
+    nfVersionReportedAt: null,
+  });
 });

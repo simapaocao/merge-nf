@@ -1,8 +1,8 @@
 import { useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import {
-  createInstanceSchema, gatewayRouteSchema, gatewaySubdomainSchema, normalizeBrowserBaseUrl,
+  createInstanceSchema, gatewaySubdomainSchema, normalizeBrowserBaseUrl,
   probeTlsResponseSchema, routes, updateInstanceSchema,
-  type CreateInstance, type GatewayRoute, type GatewayState, type Instance, type ProbeTlsResponse, type UpdateInstance,
+  type CreateInstance, type GatewayRoute, type GatewayRouteSaveInput, type GatewayState, type Instance, type ProbeTlsResponse, type UpdateInstance,
 } from '@nf-hub/protocol';
 import { api } from '../lib/api';
 import { ErrorBanner, Modal } from './Common';
@@ -32,8 +32,19 @@ export function parseCaCertificateBytes(bytes: Uint8Array): { pem: string; count
   return { error: '未能识别为有效的 X.509 证书（支持 PEM 文本或 DER 二进制 .crt / .pem / .cer / .der）。' };
 }
 
-function suggestNextSubdomain(routesList: readonly GatewayRoute[]): string {
+function suggestNextSubdomain(
+  routesList: readonly GatewayRoute[],
+  baseDomain?: string | null,
+  instances?: readonly Instance[],
+): string {
   const used = new Set(routesList.map(r => r.subdomain));
+  if (baseDomain && instances) {
+    const suffix = `.${baseDomain}`;
+    for (const inst of instances) {
+      const host = urlHostname(inst.browserBaseUrl);
+      if (host.endsWith(suffix)) used.add(host.slice(0, -suffix.length));
+    }
+  }
   for (let i = 3; i < 99; i++) {
     const cand = `nf${i}`;
     if (!used.has(cand)) return cand;
@@ -45,11 +56,45 @@ function formatFingerprint(hex: string): string {
   return hex.toUpperCase().match(/.{1,4}/g)?.join(' ') ?? hex;
 }
 
-export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayChange }: {
+export function resolveGatewaySubdomainConflict(params: {
+  subdomain: string;
+  baseDomain: string | null | undefined;
+  routesList: readonly GatewayRoute[];
+  instances: readonly Instance[];
+  editingInstanceId?: string;
+}): {
+  kind: 'none' | 'owned-by-other' | 'unbound-route';
+  route?: GatewayRoute;
+  owner?: Pick<Instance, 'id' | 'alias'>;
+} {
+  const sub = params.subdomain.trim().toLowerCase();
+  if (!sub || !params.baseDomain) return { kind: 'none' };
+  const publicUrl = `https://${sub}.${params.baseDomain}`;
+  const route = params.routesList.find(r => r.subdomain === sub);
+  const ownerByUrl = params.instances.find(i => {
+    if (i.id === params.editingInstanceId) return false;
+    try { return new URL(i.browserBaseUrl).origin === publicUrl; } catch { return i.browserBaseUrl === publicUrl; }
+  });
+  if (ownerByUrl) return { kind: 'owned-by-other', route, owner: { id: ownerByUrl.id, alias: ownerByUrl.alias } };
+  if (route?.boundInstanceId && route.boundInstanceId !== params.editingInstanceId) {
+    const ownerById = params.instances.find(i => i.id === route.boundInstanceId);
+    return { kind: 'owned-by-other', route, owner: { id: route.boundInstanceId, alias: ownerById?.alias ?? route.boundInstanceId } };
+  }
+  if (route && (!params.editingInstanceId || route.boundInstanceId !== params.editingInstanceId)) {
+    const ownedBySelf = params.editingInstanceId
+      ? params.instances.some(i => i.id === params.editingInstanceId && i.browserBaseUrl === publicUrl)
+      : false;
+    if (!ownedBySelf) return { kind: 'unbound-route', route };
+  }
+  return { kind: 'none' };
+}
+
+export function InstanceEditor({ instance, instances = [], gateway, onClose, onSave, onGatewayChange }: {
   instance?: Instance;
+  instances?: readonly Instance[];
   gateway?: GatewayState;
   onClose: () => void;
-  onSave: (value: CreateInstance | UpdateInstance) => Promise<void>;
+  onSave: (value: CreateInstance | UpdateInstance, gatewayRoute?: GatewayRouteSaveInput | null) => Promise<void>;
   onGatewayChange?: () => Promise<void> | void;
 }) {
   const gatewayEnabled = !!(gateway?.enabled && gateway.baseDomain);
@@ -64,7 +109,8 @@ export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayCh
   const [alias, setAlias] = useState(instance?.alias ?? '');
   const [group, setGroup] = useState(instance?.group ?? '');
   const [browserBaseUrl, setBrowserBaseUrl] = useState(instance?.browserBaseUrl ?? '');
-  const [subdomain, setSubdomain] = useState(() => existingRoute?.subdomain ?? (gatewayEnabled ? suggestNextSubdomain(gateway.routes) : ''));
+  const [subdomain, setSubdomain] = useState(() => existingRoute?.subdomain ?? (gatewayEnabled ? suggestNextSubdomain(gateway.routes, gateway.baseDomain, instances) : ''));
+  const [reuseUnbound, setReuseUnbound] = useState(false);
   const [upstreamUrl, setUpstreamUrl] = useState(() => existingRoute?.upstreamUrl ?? '');
   const [upstreamHostHeader, setUpstreamHostHeader] = useState(() => existingRoute?.upstreamHostHeader ?? '');
   const [tlsCaPem, setTlsCaPem] = useState('');
@@ -124,9 +170,15 @@ export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayCh
   const upstreamTrim = upstreamUrl.trim();
   const upstreamIsHttps = /^https:\/\//i.test(upstreamTrim);
   const upstreamIsHttp = /^http:\/\//i.test(upstreamTrim);
-  const collidingRoute = gatewayEnabled && normalizedSub
-    ? gateway.routes.find(r => r.subdomain === normalizedSub && r.subdomain !== existingRoute?.subdomain)
-    : undefined;
+  const subdomainConflict = gatewayEnabled && mode === 'gateway' && normalizedSub
+    ? resolveGatewaySubdomainConflict({
+        subdomain: normalizedSub,
+        baseDomain: gateway.baseDomain,
+        routesList: gateway.routes,
+        instances,
+        editingInstanceId: instance?.id,
+      })
+    : { kind: 'none' as const };
 
   const probeTls = async () => {
     setProbeError('');
@@ -154,10 +206,19 @@ export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayCh
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setError(null); setValidation('');
     let finalUrl = browserBaseUrl.trim();
+    let gatewayRoutePayload: GatewayRouteSaveInput | null = null;
 
     if (mode === 'gateway' && gatewayEnabled) {
       if (!gatewaySubdomainSchema.safeParse(normalizedSub).success || normalizedSub === 'www') {
         setValidation('子域名仅支持小写字母、数字和短横线（1–32 位），且不能使用保留名（如 www）。');
+        return;
+      }
+      if (subdomainConflict.kind === 'owned-by-other') {
+        setValidation(`子域名 ${normalizedSub}.${gateway.baseDomain} 已被实例「${subdomainConflict.owner?.alias ?? '其他实例'}」占用，请更换其他子域名。`);
+        return;
+      }
+      if (subdomainConflict.kind === 'unbound-route' && !reuseUnbound) {
+        setValidation(`子域名 ${normalizedSub}.${gateway.baseDomain} 已存在未绑定的路由配置，请先显式勾选确认复用后再保存。`);
         return;
       }
       if (!upstreamIsHttps && !upstreamIsHttp) {
@@ -165,6 +226,15 @@ export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayCh
         return;
       }
       finalUrl = `https://${normalizedSub}.${gateway.baseDomain}`;
+      const matchedTargetRoute = existingRoute?.subdomain === normalizedSub ? existingRoute : subdomainConflict.route;
+      gatewayRoutePayload = {
+        subdomain: normalizedSub,
+        upstreamUrl: upstreamTrim,
+        ...(upstreamHostHeader.trim() ? { upstreamHostHeader: upstreamHostHeader.trim() } : upstreamHostHeader === '' && existingRoute?.upstreamHostHeader ? { upstreamHostHeader: null } : {}),
+        ...(tlsCaPem.trim() ? { tlsCaPem: tlsCaPem.trim() } : { keepExistingCa }),
+        ...(subdomainConflict.kind === 'unbound-route' ? { reuseUnbound: true } : {}),
+        ...(matchedTargetRoute ? { expectedUpdatedAt: matchedTargetRoute.updatedAt } : {}),
+      };
     }
 
     let normalized: string;
@@ -176,24 +246,18 @@ export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayCh
 
     setBusy(true);
     try {
-      if (mode === 'gateway' && gatewayEnabled) {
-        await api.request(routes.gatewayRoute(normalizedSub), gatewayRouteSchema, {
-          method: 'PUT',
-          body: {
-            upstreamUrl: upstreamTrim,
-            ...(upstreamHostHeader.trim() ? { upstreamHostHeader: upstreamHostHeader.trim() } : upstreamHostHeader === '' && existingRoute?.upstreamHostHeader ? { upstreamHostHeader: null } : {}),
-            ...(tlsCaPem.trim() ? { tlsCaPem: tlsCaPem.trim() } : { keepExistingCa }),
-          },
-        });
-        await onGatewayChange?.();
-      }
-      await onSave(result.data);
+      await onSave(result.data, gatewayRoutePayload);
+      if (gatewayRoutePayload) await onGatewayChange?.();
     } catch (reason) {
       setError(reason);
     } finally {
       setBusy(false);
     }
   };
+
+  const submitBlocked = busy
+    || (mode === 'gateway' && gatewayEnabled && subdomainConflict.kind === 'owned-by-other')
+    || (mode === 'gateway' && gatewayEnabled && subdomainConflict.kind === 'unbound-route' && !reuseUnbound);
 
   return <Modal title={instance ? '编辑实例' : '添加实例'} onClose={onClose} wide><form className="form-stack" onSubmit={submit}>
     {change === 'add' && <div className="notice"><div><strong>新增设备</strong>保存后为这台设备生成一次性配对码，在设备插件的网页设置中填写中心地址与该码，完成一次配对。默认不发布任何摘要。</div></div>}
@@ -208,12 +272,13 @@ export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayCh
     {mode === 'gateway' && gatewayEnabled ? <div className="gateway-box">
       <label>分配子域名
         <div className="gateway-sub-field">
-          <input autoComplete="off" spellCheck={false} placeholder="nf4" required maxLength={32} value={subdomain} onChange={event => setSubdomain(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))} />
+          <input autoComplete="off" spellCheck={false} placeholder="nf4" required maxLength={32} value={subdomain} onChange={event => { setSubdomain(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '')); setReuseUnbound(false); }} />
           <span>.{gateway.baseDomain}</span>
         </div>
         <small>保存后自动分配入口 <code>{gatewayPublicUrl || `https://<子域名>.${gateway.baseDomain}`}</code>，无需改 DNS、Caddy 或重启服务。</small>
       </label>
-      {collidingRoute && <div className="notice notice-warning">子域名 <code>{collidingRoute.hostname}</code> 已指向 <code>{collidingRoute.upstreamUrl}</code>，保存将覆盖该路由。</div>}
+      {subdomainConflict.kind === 'owned-by-other' && <div className="notice notice-error" role="alert">子域名 <code>{normalizedSub}.{gateway.baseDomain}</code> 已被实例「{subdomainConflict.owner?.alias ?? '其他实例'}」占用，无法覆盖其他实例的入口，请更换子域名。</div>}
+      {subdomainConflict.kind === 'unbound-route' && subdomainConflict.route && <div className="notice notice-warning"><div>子域名 <code>{subdomainConflict.route.hostname}</code> 已存在未绑定的路由（当前指向 <code>{subdomainConflict.route.upstreamUrl}</code>），默认不会覆盖。<label className="check-label"><input type="checkbox" checked={reuseUnbound} onChange={event => setReuseUnbound(event.target.checked)} />显式确认复用并覆盖此未绑定路由</label></div></div>}
       <label>上游 NF 地址（支持公信 HTTPS / 自签 HTTPS / 内网 HTTP）
         <div className="gateway-upstream-row">
           <input type="url" spellCheck={false} autoComplete="off" placeholder="https://10.8.0.20:7778 或 https://nf.example.com 或 http://10.8.0.20:7778" required maxLength={2048} value={upstreamUrl} onChange={event => { setUpstreamUrl(event.target.value); setProbeResult(null); setProbeError(''); }} />
@@ -270,6 +335,6 @@ export function InstanceEditor({ instance, gateway, onClose, onSave, onGatewayCh
     <div className="form-columns"><label>标识颜色<div className="color-field"><input type="color" value={color} onChange={event => setColor(event.target.value)} /><span>{color.toUpperCase()}</span></div></label><label>排序<input type="number" min={-1000000} max={1000000} step={1} required value={order} onChange={event => setOrder(event.target.value)} /><small>数字越小越靠前，收藏优先。</small></label></div>
     <label className="check-label"><input type="checkbox" checked={favorite} onChange={event => setFavorite(event.target.checked)} />收藏此实例</label>
     {validation && <div className="notice notice-error" role="alert">{validation}</div>}<ErrorBanner error={error} />
-    <div className="modal-actions"><button type="button" className="button secondary" onClick={onClose} disabled={busy}>取消</button><button className="button primary" disabled={busy}>{busy ? '正在保存…' : instance ? '保存更改' : '添加实例'}</button></div>
+    <div className="modal-actions"><button type="button" className="button secondary" onClick={onClose} disabled={busy}>取消</button><button className="button primary" disabled={submitBlocked}>{busy ? '正在保存…' : instance ? '保存更改' : '添加实例'}</button></div>
   </form></Modal>;
 }

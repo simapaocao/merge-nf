@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { buildNarratorUrl, instanceSchema, normalizeBrowserBaseUrl, routes, type Instance } from '@nf-hub/protocol';
@@ -7,6 +7,7 @@ import { Icon } from '../components/Icon';
 import { INSTANCE_DRAG_MIME } from '../components/InstanceTabs';
 import { useAppState } from '../hooks/useAppState';
 import { api } from '../lib/api';
+import { bindDownloadMode, downloadFrameOrigin, isIOSStandalone } from '../lib/downloadMode';
 import { embedLabels } from '../lib/format';
 import { authorizedFrames, frameKey, identityKey, keepOpenedFrames, pruneFrames, refreshFrame, sortFramesForRender, touchFrame, type FrameEntry, type FrameIdentity } from '../lib/frames';
 import { isMixedContent, navigate, type LocationIntent } from '../lib/navigation';
@@ -20,6 +21,22 @@ export function resolveWorkbenchTarget({ base, sessionId, authorized, changedIde
   if (!authorized) return { explicit: undefined, target: base };
   const explicit = sessionId && !changedIdentity ? buildNarratorUrl(base, sessionId) : undefined;
   return { explicit, target: explicit ?? retained ?? remembered ?? base };
+}
+
+function WorkbenchFrame({ frame, title, hidden, style }: {
+  frame: FrameEntry; title: string; hidden: boolean; style?: CSSProperties;
+}) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const origin = downloadFrameOrigin(frame);
+  const standalone = isIOSStandalone(window);
+  useLayoutEffect(() => {
+    if (origin && ref.current) return bindDownloadMode(window, ref.current, origin, standalone);
+  }, [origin, standalone]);
+  return <iframe ref={ref} title={title} src={frame.target} hidden={hidden} style={style}
+    referrerPolicy="no-referrer"
+    sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox"
+    allow={origin && standalone ? `clipboard-write; web-share ${origin}` : 'clipboard-write'}
+  />;
 }
 
 export function WorkbenchPage({
@@ -249,15 +266,9 @@ export function WorkbenchPage({
         const frameStyle = paneRect
           ? { left: `${paneRect.left}%`, top: `calc(${paneRect.top}% + var(--pane-header-h))`, right: 'auto', bottom: 'auto', width: `${paneRect.width}%`, height: `calc(${paneRect.height}% - var(--pane-header-h))` }
           : undefined;
-        return <iframe
-          key={frameKey(frame)}
-          title={`${byId.get(frame.instanceId)?.alias ?? 'NF'} 原站工作区`}
-          src={frame.target}
-          hidden={frameHidden}
-          style={frameStyle}
-          referrerPolicy="no-referrer"
-          sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox"
-          allow="clipboard-write"
+        const instance = byId.get(frame.instanceId);
+        return <WorkbenchFrame key={frameKey(frame)} frame={frame}
+          title={`${instance?.alias ?? 'NF'} 原站工作区`} hidden={frameHidden} style={frameStyle}
         />;
       })}
       {isSplit && rects.map((rect, index) => {

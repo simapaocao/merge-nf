@@ -1,4 +1,4 @@
-import { fail } from './errors';
+import { Fault, fail } from './errors';
 
 /** Synchronous accounting per server process; does not trust client IP headers. */
 export class Admission {
@@ -41,6 +41,9 @@ export async function readJson(req: Request, limit = 32 * 1024): Promise<unknown
       if (bytes > limit) { void reader.cancel().catch(() => {}); fail(413,'TOO_LARGE'); }
       if (value.byteLength) chunks.push(value);
     }
+  } catch (err) {
+    if (err instanceof Fault) throw err;
+    fail(expired ? 408 : 400,'INVALID_INPUT');
   } finally { clearTimeout(deadline); reader.releaseLock(); }
   if (expired) fail(408,'INVALID_INPUT');
   try { return JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(Buffer.concat(chunks,bytes))); }

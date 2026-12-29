@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Instance, SessionStatus } from '@nf-hub/protocol';
 import { ApiError, errorMessage } from '../lib/errors';
-import { connectionLabel, statusLabels } from '../lib/format';
+import { presentInstanceStatus, statusLabels } from '../lib/format';
 import { Icon } from './Icon';
 
 export function HeaderMenu({ label, icon, children, className = '' }: { label: string; icon: ReactNode; children: ReactNode; className?: string }) {
@@ -40,9 +40,9 @@ export function ErrorBanner({ error, retry }: { error: unknown; retry?: () => vo
 export function EmptyState({ title, detail, action }: { title: string; detail: string; action?: ReactNode }) {
   return <div className="empty-state"><div className="empty-symbol"><Icon name="grid" size={26} /></div><h2>{title}</h2><p>{detail}</p>{action}</div>;
 }
-export function ConnectionPill({ instance }: { instance: Instance }) {
-  const tone = instance.connection === 'connected' && instance.freshness === 'fresh' && !instance.lastError ? 'good' : instance.connection === 'lost' || instance.freshness === 'stale' ? 'warning' : 'neutral';
-  return <span className={`pill ${tone}`}><span className="status-dot" />{connectionLabel(instance)}</span>;
+export function ConnectionPill({ instance, centerUnknown = false }: { instance: Pick<Instance, 'connection' | 'freshness' | 'lastError'>; centerUnknown?: boolean }) {
+  const status = presentInstanceStatus(instance, { centerUnknown });
+  return <span className={`pill ${status.tone}`}><span className="status-dot" />{status.label}</span>;
 }
 export function SessionPill({ status, old = false }: { status: SessionStatus; old?: boolean }) {
   return <span className={`pill ${old ? 'neutral' : status === 'working' ? 'teal' : status === 'waiting' ? 'warning' : 'neutral'}`}><span className="status-dot" />{statusLabels[status]}</span>;

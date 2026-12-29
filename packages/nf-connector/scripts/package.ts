@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32, deflateRawSync } from "node:zlib";
@@ -20,6 +21,16 @@ export function zip(files: ReadonlyArray<readonly [string, Buffer]>): Buffer {
 }
 export async function packagePlugin(): Promise<string> {
   await build(); const files = await Promise.all(entries.map(async name => [name, await readFile(join(dist,name))] as const));
-  const path = join(dist,`${manifest.pluginId}-${manifest.version}.nfplugin`); await writeFile(path,zip(files)); return path;
+  const filename = `${manifest.pluginId}-${manifest.version}.nfplugin`;
+  const archive = zip(files);
+  const sha256 = createHash("sha256").update(archive).digest("hex");
+  const path = join(dist, filename);
+  await writeFile(path, archive);
+  await writeFile(
+    join(dist, "plugin-manifest.json"),
+    `${JSON.stringify({ version: manifest.version, filename, sha256, size: archive.byteLength }, null, 2)}\n`,
+    "utf8",
+  );
+  return path;
 }
 if (import.meta.main) console.log(await packagePlugin());

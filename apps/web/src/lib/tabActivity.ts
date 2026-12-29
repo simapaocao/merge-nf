@@ -1,4 +1,5 @@
 import type { Instance } from '@nf-hub/protocol';
+import { presentInstanceStatus, type InstanceStatusOptions } from './format';
 
 /** View model for the counts a tab may show. Missing or stale data stays unknown instead of becoming 0. */
 export type TabActivityView = {
@@ -37,15 +38,12 @@ export function countBadge(value: number | null): { text: string; muted: boolean
   if (value === null) return null;
   return { text: String(value), muted: false };
 }
-/** Use the reported instance state when a current running count is unavailable. */
-export function tabUnavailableStatus(instance: Pick<Instance, 'connection' | 'freshness' | 'lastError'>): string {
-  if (instance.connection === 'unpaired') return '未配对';
-  if (instance.connection === 'revoked') return '已撤销';
-  if (instance.connection === 'lost') return '离线';
-  if (instance.freshness === 'stale') return '数据过期';
-  if (instance.lastError) return '同步失败';
-  if (instance.freshness === 'never') return '未同步';
-  return '暂无数据';
+/** Use the unified reported instance state when a current running count is unavailable. */
+export function tabUnavailableStatus(
+  instance: Pick<Instance, 'connection' | 'freshness' | 'lastError'>,
+  options?: InstanceStatusOptions,
+): string {
+  return presentInstanceStatus(instance, options).tabUnavailableLabel;
 }
 /** Absolute time only: the tooltip must render identically on the server and after hydration. */
 export function tabCountsTitle(activity: TabActivityView, lastSuccessAt: number | null): string {

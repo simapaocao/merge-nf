@@ -16,7 +16,7 @@ from html.parser import HTMLParser
 import zipfile
 
 VERSION = "0.1.0"
-PLUGIN_VERSION = "0.1.4"
+PLUGIN_VERSION = "0.1.5"
 NAME = f"nf-workbench-{VERSION}"
 ROOT = Path(__file__).absolute().parent.parent
 MAX_MEMBERS = 192
@@ -35,7 +35,7 @@ TEXT_GROUPS = {
     "apps/server/src": (
         "activity.ts", "app.ts", "auth.ts", "backup.ts", "cli.ts", "config.ts", "connection.ts",
         "connector-routes.ts", "dashboard.ts", "db.ts", "errors.ts", "gateway.ts", "http-types.ts",
-        "instances.ts", "limits.ts", "main.ts", "migrations.ts", "pairing.ts",
+        "instances.ts", "limits.ts", "main.ts", "migrations.ts", "pairing.ts", "plugin-package.ts",
         "session-metadata.ts", "static.ts", "sync.ts", "web-routes.ts",
     ),
     "apps/server/test": (
@@ -52,7 +52,7 @@ TEXT_GROUPS = {
     ),
     "apps/web/src/hooks": ("useAppearance.ts", "useAppState.tsx", "useData.ts", "useTabActivity.ts"),
     "apps/web/src/lib": (
-        "api.ts", "errors.ts", "format.ts", "frames.ts", "httpAccessTemplates.ts", "mobileViewport.ts", "navigation.ts",
+        "api.ts", "downloadMode.ts", "errors.ts", "format.ts", "frames.ts", "httpAccessTemplates.ts", "mobileViewport.ts", "navigation.ts",
         "splitLayout.ts", "tabActivity.ts", "tabs.ts", "useInstanceTabs.ts",
     ),
     "apps/web/src/pages": (
@@ -61,7 +61,7 @@ TEXT_GROUPS = {
     "apps/web/test": (
         "appearance.test.tsx", "components.test.tsx", "format.test.ts", "http-access.test.tsx",
         "instance-tabs.test.tsx", "mobile-viewport.test.ts", "navigation.test.ts", "security-state.test.ts",
-        "session-cards.test.tsx", "split-layout.test.tsx",
+        "session-cards.test.tsx", "sharefile-download.test.js", "split-layout.test.tsx",
     ),
     "packages/protocol": ("package.json",),
     "packages/protocol/src": ("activity.ts", "connector.ts", "constants.ts", "index.ts", "session-metadata.ts", "summary.ts", "url.ts", "web.ts"),
@@ -79,7 +79,7 @@ TEXT_GROUPS = {
     ),
     "deploy": (
         ".env.example", "Caddy.Dockerfile", "Caddyfile", "Caddyfile.nf.example", "compose.public.yaml",
-        "compose.yaml", "Dockerfile", "hub.sh", "package-release.py",
+        "compose.yaml", "Dockerfile", "hub.sh", "nf-pwa-download.js", "package-release.py",
     ),
     # Public device-side templates. They are the single source inlined into the web
     # bundle by Vite `?raw`, so the release must carry them verbatim. All three are

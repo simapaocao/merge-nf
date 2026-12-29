@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { z } from 'zod';
 import { LIMITS, PROTOCOL_VERSION, scopePredicate, scopeSchema, snapshotHash, snapshotRequestSchema, summarySchema,
-  type FailedRequest, type RunRequest, type RunResponse, type SnapshotResponse, type Summary } from '@nf-hub/protocol';
+  type FailedRequest, type HeartbeatRequest, type HeartbeatResponse, type RunRequest, type RunResponse, type SnapshotResponse, type Summary } from '@nf-hub/protocol';
 import { changed, audit } from './db';
 import { fail, validated } from './errors';
 import { credential } from './pairing';
@@ -20,6 +20,23 @@ export function startRun(db: Database, hash: string, input: RunRequest, now: num
     db.query('UPDATE instances SET runSeq=?,lastContactAt=? WHERE id=?').run(runId,now,i.id);
     db.query("INSERT OR REPLACE INTO sync_runs(instanceId,generation,runId,expiresAt,state) VALUES(?,?,?,?,'open')").run(i.id,i.generation,runId,expiresAt);
     changed(db); return {protocolVersion:PROTOCOL_VERSION,generation:i.generation,runId,expiresAt};
+  }).immediate();
+}
+export function receiveHeartbeat(db: Database, hash: string, input: HeartbeatRequest, now: number): HeartbeatResponse {
+  return db.transaction(() => {
+    const i = credential(db,hash,input.generation);
+    // Heartbeat updates contact freshness and optional version metadata only.
+    // It never allocates a runId, closes/replaces an open run, extends lastSuccessAt, or clears lastError.
+    const nextConnectorVer = input.connectorVersion ?? i.connectorVersion;
+    const nextConnectorSource = input.connectorVersion !== undefined ? 'heartbeat' : i.connectorVersionSource;
+    const nextConnectorAt = input.connectorVersion !== undefined ? now : i.connectorVersionReportedAt;
+    const nextNfVer = input.nfVersion !== undefined ? input.nfVersion : i.nfVersion;
+    const nextNfAt = input.nfVersion !== undefined ? now : i.nfVersionReportedAt;
+    db.query(
+      'UPDATE instances SET lastContactAt=?,connectorVersion=?,connectorVersionSource=?,connectorVersionReportedAt=?,nfVersion=?,nfVersionReportedAt=? WHERE id=?',
+    ).run(now, nextConnectorVer, nextConnectorSource, nextConnectorAt, nextNfVer, nextNfAt, i.id);
+    changed(db);
+    return { protocolVersion: PROTOCOL_VERSION, generation: i.generation, receivedAt: now };
   }).immediate();
 }
 export function failRun(db: Database, hash: string, runId: number, input: FailedRequest, now: number) {

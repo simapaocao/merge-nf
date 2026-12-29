@@ -1,5 +1,5 @@
 export const PLUGIN_ID = "local.nf-hub.connector";
-export const PLUGIN_VERSION = "0.1.4";
+export const PLUGIN_VERSION = "0.1.5";
 export const HOST_PROTOCOL = "narrafork.rpc/1";
 export const SETTINGS_KEY = "connector-settings";
 export const STATUS_KEY = "connector-status";

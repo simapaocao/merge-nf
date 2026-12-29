@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import type { Database } from 'bun:sqlite';
-import { LIMITS, overviewSchema, projectsQuerySchema, projectsSchema, sessionsQuerySchema, sessionsSchema } from '@nf-hub/protocol';
+import { LIMITS, overviewSchema, projectsQuerySchema, projectsSchema, sessionGroupsQuerySchema, sessionsQuerySchema, sessionsSchema } from '@nf-hub/protocol';
 import { openDatabase } from '../src/db';
-import { changes, overview, projects, sessions } from '../src/dashboard';
+import { changes, instanceActivity, overview, projects, sessionGroups, sessions } from '../src/dashboard';
 import { listInstances } from '../src/instances';
 import { revoke } from '../src/pairing';
+import { failRun } from '../src/sync';
 import { BASE, makeActor, publish, run, sampleDashboard, summary } from './fixture';
 
 let db: Database;
@@ -50,4 +51,30 @@ test('在10实例/10000摘要上分页、搜索和分组保持完整且跨实例
   expect(sessions(db,sessionsQuerySchema.parse({page:'100',pageSize:'100'}),BASE).items).toHaveLength(100);
   expect(sessions(db,sessionsQuerySchema.parse({q:'标题 999'}),BASE).total).toBe(10);
   expect(projects(db,projectsQuerySchema.parse({})).total).toBe(80);
+});
+
+test('U1 (服务端): 已有新鲜快照时下一轮同步失败，概览、活动统计与分组均不再将其计入有效实时运行数', async () => {
+  const a = makeActor(db, 'alpha', BASE);
+  await publish(db, a, [summary('w1', { status: 'working' })], BASE);
+  expect(overview(db, BASE + 10_000)).toMatchObject({ freshInstances: 1, freshCounts: { total: 1, working: 1 } });
+  expect(instanceActivity(db, BASE + 10_000).items[0]).toMatchObject({ runningCount: 1 });
+
+  // Next round at BASE+30s (< 120s freshMs!) fails
+  const failedRound = run(db, a, BASE + 30_000);
+  failRun(db, a.hash, failedRound.runId, { protocolVersion: 1, generation: a.generation, runId: failedRound.runId, errorCode: 'QUERY_FAILED' }, BASE + 31_000);
+
+  expect(overview(db, BASE + 31_000)).toMatchObject({
+    configuredInstances: 1,
+    connectedInstances: 1,
+    freshInstances: 0,
+    freshCounts: null,
+  });
+  expect(instanceActivity(db, BASE + 31_000).items[0]).toMatchObject({
+    freshness: 'fresh',
+    counts: null,
+    runningCount: null,
+  });
+  const grouped = sessionGroups(db, sessionGroupsQuerySchema.parse({}), BASE + 31_000);
+  expect(grouped.running.total).toBe(0);
+  expect(grouped.recent.total).toBe(1);
 });

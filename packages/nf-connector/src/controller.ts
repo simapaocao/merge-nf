@@ -1,4 +1,4 @@
-import { LIMITS, PROTOCOL_VERSION, activityHash, activityPublicationSchema, pairCodeSchema, pairRequestSchema, snapshotHash, snapshotRequestSchema, type RunResponse } from "@nf-hub/protocol";
+import { LIMITS, PROTOCOL_VERSION, activityHash, activityPublicationSchema, heartbeatRequestSchema, pairCodeSchema, pairRequestSchema, releaseVersionSchema, snapshotHash, snapshotRequestSchema, type RunResponse } from "@nf-hub/protocol";
 import { sessionMetadataHash, sessionMetadataItemsSchema, sessionMetadataPublicationSchema, type SessionMetadataItem } from "@nf-hub/protocol";
 import { collectActivity } from "./activity";
 import { collectSessionRelationships, collectSummaries, type RelationshipsCollection } from "./collection";
@@ -20,12 +20,28 @@ export interface ConnectorView {
   sessionMetadata: SessionMetadataStatus;
 }
 /** Older clients may implement only the unchanged base protocol. */
-export type CenterLike = Pick<CenterClient, "pair" | "run" | "snapshot" | "failed"> & Partial<Pick<CenterClient, "activity" | "sessionMetadata">>;
-export interface ControllerOptions { now?: () => number; random?: () => number; center?: (url: string, trust: CenterTrust) => CenterLike; collect?: typeof collectSummaries; collectActivity?: typeof collectActivity; }
+export type CenterLike = Pick<CenterClient, "pair" | "run" | "snapshot" | "failed"> & Partial<Pick<CenterClient, "activity" | "sessionMetadata" | "heartbeat">>;
+export type TimerHandle = ReturnType<typeof setTimeout>;
+export interface ControllerOptions {
+  now?: () => number;
+  random?: () => number;
+  center?: (url: string, trust: CenterTrust) => CenterLike;
+  collect?: typeof collectSummaries;
+  collectActivity?: typeof collectActivity;
+  nfVersion?: string | null | (() => string | null);
+  setTimer?: (callback: () => void, delayMs: number) => TimerHandle;
+  clearTimer?: (handle: TimerHandle | undefined) => void;
+}
 
 export function nextDelay(interval: number, failures: number, random: number): number {
   const retry = failures > 0, base = retry ? Math.min(120_000, interval * 2 ** Math.min(failures - 1, 8)) : interval;
   return Math.min(retry ? 120_000 : Infinity, Math.round(base * (0.9 + Math.max(0, Math.min(1, random)) * 0.2)));
+}
+export function hostRecoveryDelay(attemptIndex: number, random: number): number {
+  const fast = [200, 800, 2_000][attemptIndex];
+  if (fast !== undefined) return fast;
+  const slowBase = [5_000, 15_000, 30_000, 60_000][Math.min(Math.max(0, attemptIndex - 3), 3)]!;
+  return Math.round(slowBase * (0.9 + Math.max(0, Math.min(1, random)) * 0.2));
 }
 function inputRecord(value: unknown, keys: string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !keys.includes(k))) throw new ConnectorError("CONFIG_INVALID");
@@ -39,6 +55,9 @@ export class ConnectorController {
   private readonly center: NonNullable<ControllerOptions["center"]>;
   private readonly collect: typeof collectSummaries;
   private readonly gatherActivity: typeof collectActivity;
+  private readonly nfVersionSource: ControllerOptions["nfVersion"];
+  private readonly setTimer: NonNullable<ControllerOptions["setTimer"]>;
+  private readonly clearTimer: NonNullable<ControllerOptions["clearTimer"]>;
   private cfg = structuredClone(DEFAULT_SETTINGS);
   private state = { ...DEFAULT_STATUS, activity: structuredClone(DEFAULT_STATUS.activity) };
   private activityPref: ActivityPreference = structuredClone(DEFAULT_ACTIVITY);
@@ -56,11 +75,22 @@ export class ConnectorController {
   private hostRelationshipsUnsupported = false;
   /** Short, destination-specific 404 cache, independent of opt-in activity. */
   private readonly metadataUnsupportedUntil = new Map<string, number>();
+  /** Destinations whose center answered 404/405/501 on the optional heartbeat route. */
+  private readonly heartbeatUnsupported = new Set<string>();
   private cred: BoundCredential | null = null;
   private active = false;
   private loaded = false;
   private epoch = 0;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private timer: TimerHandle | undefined;
+  private hostReadTimer: TimerHandle | undefined;
+  private hostReadTask: Promise<void> | null = null;
+  private hostReadIndex = 0;
+  private heartbeatTimer: TimerHandle | undefined;
+  private heartbeatAbort: AbortController | null = null;
+  private heartbeatTask: Promise<void> | null = null;
+  private lastBaseContactAt: number | null = null;
+  private versionPending = false;
+  private heartbeatFailures = 0;
   private task: Promise<void> | null = null;
   private roundAbort: AbortController | null = null;
   private pairAbort: AbortController | null = null;
@@ -70,6 +100,9 @@ export class ConnectorController {
     this.repo = new HostRepository(host); this.now = opts.now ?? Date.now; this.random = opts.random ?? Math.random;
     this.center = opts.center ?? ((url, trust) => new CenterClient(url, fetch, trust)); this.collect = opts.collect ?? collectSummaries;
     this.gatherActivity = opts.collectActivity ?? collectActivity;
+    this.nfVersionSource = opts.nfVersion;
+    this.setTimer = opts.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
+    this.clearTimer = opts.clearTimer ?? (id => clearTimeout(id));
   }
   view(): ConnectorView {
     return structuredClone({
@@ -88,8 +121,22 @@ export class ConnectorController {
     this.activityAbort?.abort();
     return ++this.activityTicket;
   }
+  private resolveNfVersion(): string | undefined {
+    const raw = typeof this.nfVersionSource === "function" ? this.nfVersionSource() : this.nfVersionSource;
+    if (typeof raw !== "string") return undefined;
+    const parsed = releaseVersionSchema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
+  }
+  private stopHeartbeat(): void {
+    this.clearTimer(this.heartbeatTimer); this.heartbeatTimer = undefined;
+    this.heartbeatAbort?.abort(); this.heartbeatAbort = null;
+  }
   private halt(): number {
-    clearTimeout(this.timer); this.timer = undefined; this.state.nextAttemptAt = null;
+    this.clearTimer(this.timer); this.timer = undefined;
+    this.clearTimer(this.hostReadTimer); this.hostReadTimer = undefined;
+    this.hostReadTask = null;
+    this.stopHeartbeat();
+    this.state.nextAttemptAt = null;
     this.fenceActivity(); this.pairAbort?.abort(); this.roundAbort?.abort(); return ++this.epoch;
   }
   private check(epoch: number, signal?: AbortSignal): void {
@@ -99,6 +146,8 @@ export class ConnectorController {
   private publishState(): Promise<void> { return this.repo.writeStatus({ ...this.state }, this.cred).catch(() => undefined); }
   private canRun(): boolean { return this.active && this.loaded && !!this.cred && !this.cfg.paused && !this.cfg.requiresRevocation && this.cfg.confirmed && this.cfg.scope.mode !== "none" && isBound(this.cred, this.cfg); }
   private async stopInvalid(error: ConnectorError): Promise<void> {
+    this.stopHeartbeat(); this.versionPending = false; this.heartbeatFailures = 0;
+    this.clearTimer(this.timer); this.timer = undefined;
     this.cred = null; this.cfg = { ...this.cfg, paused: true, requiresRevocation: true };
     // The base credential barrier is base-only: the activity preference survives, and any pending clear is kept
     // so the next successful base round can still remove stale enhancement at the center.
@@ -126,9 +175,17 @@ export class ConnectorController {
         this.state.activity = { ...structuredClone(DEFAULT_STATUS.activity), lastErrorCode: "ACTIVITY_PREFERENCE_READ_FAILED" };
       }
       this.loaded = true;
+      this.clearTimer(this.hostReadTimer); this.hostReadTimer = undefined; this.hostReadIndex = 0;
       if (credential && (!isBound(credential, cfg) || cfg.requiresRevocation)) {
         await this.stopInvalid(new ConnectorError(bindingError(credential, cfg)));
-      } else if (this.canRun()) { this.state.state = "ready"; if (schedule) this.schedule(300 + Math.floor(this.random() * 400)); }
+      } else if (this.canRun()) {
+        this.state.state = "ready";
+        this.versionPending = true; this.heartbeatFailures = 0;
+        if (schedule) {
+          this.schedule(300 + Math.floor(this.random() * 400));
+          this.armHeartbeat(epoch);
+        }
+      }
       else this.state.state = cfg.requiresRevocation ? (history.lastErrorCode === "AUTH_REJECTED" ? "auth-rejected" : "re-pair-required") : credential ? "paused" : "unconfigured";
     } catch (error) {
       this.check(epoch);
@@ -138,20 +195,41 @@ export class ConnectorController {
       throw error;
     }
   }
-  async activate(): Promise<void> {
-    const epoch = this.halt(); this.active = true; this.loaded = false; this.cred = null;
-    this.activityPreferenceSaved = false; this.hostActivityUnsupported = false; this.hostRelationshipsUnsupported = false;
-    const attempt = (index: number): Promise<void> => this.serial(async () => {
+  private attemptHostLoad(epoch: number): Promise<void> {
+    if (!this.active || this.epoch !== epoch || this.loaded) return Promise.resolve();
+    this.clearTimer(this.hostReadTimer); this.hostReadTimer = undefined;
+    if (this.hostReadTask) return this.hostReadTask;
+    const task = this.serial(async () => {
+      this.clearTimer(this.hostReadTimer); this.hostReadTimer = undefined;
       if (!this.active || this.epoch !== epoch || this.loaded) return;
-      try { await this.load(epoch, true); if (epoch === this.epoch) await this.publishState(); }
-      catch (error) {
-        const delay = [200, 800, 2000][index];
-        if (this.active && this.epoch === epoch && delay !== undefined && (safeError(error) === "HOST_UNAVAILABLE" || safeError(error) === "RPC_TIMEOUT")) {
-          this.timer = setTimeout(() => { void attempt(index + 1); }, delay);
+      try {
+        await this.load(epoch, true);
+        if (this.active && epoch === this.epoch) await this.publishState();
+      } catch (error) {
+        if (!this.active || this.epoch !== epoch || this.loaded) return;
+        const code = safeError(error);
+        if (code === "HOST_UNAVAILABLE" || code === "RPC_TIMEOUT") {
+          const delay = hostRecoveryDelay(this.hostReadIndex++, this.random());
+          this.state.nextAttemptAt = this.now() + delay;
+          this.hostReadTimer = this.setTimer(() => {
+            this.hostReadTimer = undefined;
+            if (this.active && this.epoch === epoch && !this.loaded) void this.attemptHostLoad(epoch);
+          }, delay);
+        } else {
+          this.state.nextAttemptAt = null;
         }
       }
+    }).finally(() => {
+      if (this.hostReadTask === task) this.hostReadTask = null;
     });
-    await attempt(0);
+    this.hostReadTask = task;
+    return task;
+  }
+  async activate(): Promise<void> {
+    const epoch = this.halt(); this.active = true; this.loaded = false; this.cred = null;
+    this.hostReadIndex = 0; this.lastBaseContactAt = null; this.versionPending = false; this.heartbeatFailures = 0;
+    this.activityPreferenceSaved = false; this.hostActivityUnsupported = false; this.hostRelationshipsUnsupported = false;
+    await this.attemptHostLoad(epoch);
   }
   deactivate(): void { this.active = false; this.loaded = false; this.halt(); this.state.state = "inactive"; }
   /** Mutations fence the network synchronously, then persist in the order they reached the backend. */
@@ -190,7 +268,10 @@ export class ConnectorController {
       if (this.cfg.requiresRevocation || !this.cred || !isBound(this.cred, this.cfg)) throw new ConnectorError("PAIRING_REQUIRED");
       if (!this.cfg.confirmed || this.cfg.scope.mode === "none") throw new ConnectorError("CONSENT_REQUIRED");
       this.cfg = { ...this.cfg, paused: false }; await this.repo.writeSettings(this.cfg);
-      this.check(epoch); this.failures = 0; this.state.state = "ready"; this.schedule(0); await this.publishState(); return this.view();
+      this.check(epoch); this.failures = 0; this.state.state = "ready";
+      this.versionPending = true; this.heartbeatFailures = 0;
+      this.schedule(0); this.armHeartbeat(epoch);
+      await this.publishState(); return this.view();
     });
   }
   async forget(): Promise<ConnectorView> {
@@ -270,13 +351,16 @@ export class ConnectorController {
         if (!disk.confirmed || bindingKey(disk) !== binding) throw new ConnectorError("SCOPE_CHANGED");
         // Crash before, during or just after exchange: restart stays stopped; never fetch or replay an unconfirmed pairing.
         this.cfg = { ...cfg, paused: true, requiresRevocation: true }; await this.repo.writeSettings(this.cfg); this.check(epoch, ctrl.signal);
-        const request = pairRequestSchema.parse({ protocolVersion: PROTOCOL_VERSION, code: parsed.data, confirmed: true, scope: cfg.scope, connectorVersion: PLUGIN_VERSION, capabilities: projectNames ? ["summary.v1", "projectNames.v1"] : ["summary.v1"] });
+        const nfVersion = this.resolveNfVersion();
+        const request = pairRequestSchema.parse({ protocolVersion: PROTOCOL_VERSION, code: parsed.data, confirmed: true, scope: cfg.scope, connectorVersion: PLUGIN_VERSION, ...(nfVersion ? { nfVersion } : {}), capabilities: projectNames ? ["summary.v1", "projectNames.v1"] : ["summary.v1"] });
         sent = true; const pairing = await this.center(cfg.baseUrl, cfg).pair(request, ctrl.signal); this.check(epoch, ctrl.signal);
         const credential: BoundCredential = { version: 1, baseUrl: cfg.baseUrl, centerCaSha256: cfg.centerCaSha256, scopeKey: binding, projectNames, pairing };
         await this.repo.setSecret(CREDENTIAL_KEY, JSON.stringify(credential)); this.check(epoch, ctrl.signal);
         this.cfg = { ...cfg, paused: false, requiresRevocation: false }; await this.repo.writeSettings(this.cfg); this.check(epoch, ctrl.signal);
         this.cred = credential; this.state = { ...this.freshStatus(), activity: { ...this.state.activity }, state: "ready", projectNames: projectNames ? "available" : "unavailable" }; this.failures = 0;
-        this.schedule(0); await this.publishState(); return this.view();
+        this.lastBaseContactAt = this.now(); this.versionPending = true; this.heartbeatFailures = 0;
+        this.schedule(0); this.armHeartbeat(epoch);
+        await this.publishState(); return this.view();
       } catch (error) {
         this.cred = null; this.cfg = { ...cfg, paused: true, requiresRevocation: cfg.requiresRevocation || sent };
         const code = sent && safeError(error) !== "PAIRING_FAILED" ? "PAIRING_UNCERTAIN" : safeError(error);
@@ -293,7 +377,7 @@ export class ConnectorController {
   }
   private schedule(delay: number): void {
     if (!this.canRun()) return;
-    clearTimeout(this.timer); const epoch = this.epoch;
+    this.clearTimer(this.timer); const epoch = this.epoch;
     this.state.nextAttemptAt = this.now() + delay;
     const start = () => {
       if (this.epoch !== epoch || !this.canRun()) return;
@@ -301,7 +385,104 @@ export class ConnectorController {
       const p = this.round(epoch).catch(() => { /* Network code supplies only fixed, bounded local diagnostics. */ });
       this.task = p; void p.then(() => { if (this.task === p) this.task = null; });
     };
-    this.timer = setTimeout(start, delay);
+    this.timer = this.setTimer(start, delay);
+  }
+  private heartbeatDestination(credential: BoundCredential): string {
+    return JSON.stringify([credential.baseUrl, credential.centerCaSha256]);
+  }
+  private noteBaseContact(epoch: number): void {
+    this.lastBaseContactAt = this.now();
+    if (!this.versionPending) this.heartbeatFailures = 0;
+    this.armHeartbeat(epoch);
+  }
+  private armHeartbeat(epoch: number): void {
+    this.clearTimer(this.heartbeatTimer); this.heartbeatTimer = undefined;
+    if (this.epoch !== epoch || !this.canRun() || !this.cred) return;
+    const destination = this.heartbeatDestination(this.cred);
+    if (this.heartbeatUnsupported.has(destination)) {
+      this.versionPending = false; this.heartbeatFailures = 0; return;
+    }
+    let delay: number;
+    if (this.heartbeatFailures > 0) {
+      delay = nextDelay(15_000, this.heartbeatFailures, this.random());
+    } else if (this.versionPending) {
+      delay = 0;
+    } else {
+      const anchor = this.lastBaseContactAt ?? this.now();
+      this.lastBaseContactAt = anchor;
+      const idleWindow = Math.round(LIMITS.heartbeatIdleMs * (0.95 + Math.max(0, Math.min(1, this.random())) * 0.1));
+      delay = Math.max(1_000, anchor + idleWindow - this.now());
+    }
+    const trigger = () => {
+      this.heartbeatTimer = undefined;
+      if (this.epoch !== epoch || !this.canRun()) return;
+      if (this.heartbeatTask) { void this.heartbeatTask.then(() => { if (this.epoch === epoch) this.armHeartbeat(epoch); }); return; }
+      const p = this.runHeartbeat(epoch).catch(() => { /* Heartbeat errors never escape into unhandled rejections. */ });
+      this.heartbeatTask = p;
+      void p.then(() => {
+        if (this.heartbeatTask === p) this.heartbeatTask = null;
+        if (this.epoch === epoch && this.canRun()) this.armHeartbeat(epoch);
+      });
+    };
+    this.heartbeatTimer = this.setTimer(trigger, delay);
+  }
+  private async runHeartbeat(epoch: number): Promise<void> {
+    const cfg = structuredClone(this.cfg), credential = this.cred;
+    if (!credential || !this.canRun() || this.epoch !== epoch) return;
+    const destination = this.heartbeatDestination(credential);
+    if (this.heartbeatUnsupported.has(destination)) {
+      this.versionPending = false; this.heartbeatFailures = 0; return;
+    }
+    if (!this.versionPending && this.lastBaseContactAt !== null && this.now() - this.lastBaseContactAt < Math.round(LIMITS.heartbeatIdleMs * 0.9)) {
+      return;
+    }
+    const ctrl = new AbortController(); this.heartbeatAbort = ctrl;
+    try {
+      await this.verify(epoch, credential, ctrl.signal);
+      const client = this.center(credential.baseUrl, cfg);
+      const send = client.heartbeat?.bind(client);
+      if (!send) {
+        this.heartbeatUnsupported.add(destination);
+        this.versionPending = false; this.heartbeatFailures = 0;
+        return;
+      }
+      const nfVersion = this.resolveNfVersion();
+      const payload = heartbeatRequestSchema.parse({
+        protocolVersion: PROTOCOL_VERSION,
+        generation: credential.pairing.generation,
+        connectorVersion: PLUGIN_VERSION,
+        ...(nfVersion ? { nfVersion } : {}),
+        intervalMs: cfg.intervalMs,
+      });
+      await send(credential, payload, ctrl.signal);
+      this.check(epoch, ctrl.signal);
+      this.lastBaseContactAt = this.now();
+      this.versionPending = false;
+      this.heartbeatFailures = 0;
+    } catch (error) {
+      if (!this.active || this.epoch !== epoch || ctrl.signal.aborted) return;
+      const code = safeError(error);
+      if (code === "HEARTBEAT_UNSUPPORTED") {
+        this.heartbeatUnsupported.add(destination);
+        this.versionPending = false; this.heartbeatFailures = 0;
+        return;
+      }
+      if (error instanceof ConnectorError && error.terminal && error.code !== "CANCELLED") {
+        const fault = error;
+        await this.serial(async () => {
+          if (this.active && epoch === this.epoch) {
+            await this.stopInvalid(fault);
+            await this.publishState();
+          }
+        });
+        return;
+      }
+      // Transient heartbeat or version-report failure: keep versionPending if set, back off heartbeat only,
+      // and never overwrite base sync lastErrorCode or retry schedule.
+      this.heartbeatFailures++;
+    } finally {
+      if (this.heartbeatAbort === ctrl) this.heartbeatAbort = null;
+    }
   }
   private async verify(epoch: number, credential: BoundCredential, signal: AbortSignal): Promise<void> {
     this.check(epoch, signal);
@@ -457,13 +638,15 @@ export class ConnectorController {
     const cfg = structuredClone(this.cfg), credential = this.cred;
     if (!credential || !this.canRun()) return;
     const ctrl = new AbortController(); this.roundAbort = ctrl;
-    const client = this.center(credential.baseUrl, cfg);
+    let client: CenterLike | null = null;
     let run: RunResponse | null = null, submitted = false, delay: number | null = null;
     this.state = { ...this.state, state: "collecting", lastAttemptAt: this.now(), nextAttemptAt: null };
     try {
       await this.verify(epoch, credential, ctrl.signal);
+      client = this.center(credential.baseUrl, cfg);
       const runDeadline = performance.now() + LIMITS.runMs;
       run = await client.run(credential, ctrl.signal); this.check(epoch, ctrl.signal);
+      this.noteBaseContact(epoch);
       // The lease is interpreted by the center. The collection budget is monotonic and independent of host wall-clock skew.
       const deadline = performance.now() + LIMITS.collectMs, budget = new AbortController(), timer = setTimeout(() => budget.abort(), LIMITS.collectMs);
       let collection;
@@ -478,6 +661,7 @@ export class ConnectorController {
       await this.verify(epoch, credential, ctrl.signal);
       if (performance.now() >= deadline) throw new ConnectorError("COLLECTION_TIMEOUT");
       submitted = true; const receipt = await client.snapshot(credential, request, ctrl.signal); this.check(epoch, ctrl.signal);
+      this.noteBaseContact(epoch);
       this.failures = 0; this.state = { ...this.state, state: "ready", lastSuccessAt: receipt.acceptedAt, lastCount: request.count, lastErrorCode: null, projectNames: credential.projectNames ? "available" : "unavailable" };
       delay = nextDelay(cfg.intervalMs, 0, this.random());
       // Type metadata follows every successful base round, including an unchanged base hash, without activity consent.
@@ -491,10 +675,11 @@ export class ConnectorController {
     } catch (error) {
       if (!this.active || epoch !== this.epoch || ctrl.signal.aborted) return;
       let fault = error instanceof ConnectorError ? error : new ConnectorError("HOST_UNAVAILABLE");
-      if (run && !submitted && !fault.terminal) {
+      if (run && client && !submitted && !fault.terminal) {
         try {
           await this.verify(epoch, credential, ctrl.signal);
           await client.failed(credential, { protocolVersion: PROTOCOL_VERSION, generation: credential.pairing.generation, runId: run.runId, errorCode: collectionFailure(fault) }, ctrl.signal);
+          this.noteBaseContact(epoch);
         } catch (other) { if (other instanceof ConnectorError && other.terminal) fault = other; }
       }
       if (!this.active || epoch !== this.epoch || ctrl.signal.aborted) return;
@@ -509,8 +694,7 @@ export class ConnectorController {
     if (id === "connector-status") {
       const opts = inputRecord(input ?? {}, ["retryRead"]);
       if (this.active && !this.loaded && opts.retryRead === true) {
-        const epoch = this.epoch;
-        await this.serial(async () => { try { await this.load(epoch, true); } catch { /* Return sanitized status; never write uncertain local state. */ } });
+        await this.attemptHostLoad(this.epoch);
       }
       return this.view();
     }

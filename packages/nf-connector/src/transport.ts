@@ -1,4 +1,4 @@
-import { ACTIVITY_SNAPSHOT_ROUTE, LIMITS, PROTOCOL_VERSION, activityPublicationSchema, activityReceiptSchema, failedRequestSchema, pairRequestSchema, pairResponseSchema, routes, runRequestSchema, runResponseSchema, snapshotRequestSchema, snapshotResponseSchema, type ActivityPublication, type ActivityReceipt, type FailedRequest, type PairRequest, type PairResponse, type RunResponse, type SnapshotRequest, type SnapshotResponse } from "@nf-hub/protocol";
+import { ACTIVITY_SNAPSHOT_ROUTE, HEARTBEAT_ROUTE, LIMITS, PROTOCOL_VERSION, activityPublicationSchema, activityReceiptSchema, failedRequestSchema, heartbeatRequestSchema, heartbeatResponseSchema, pairRequestSchema, pairResponseSchema, routes, runRequestSchema, runResponseSchema, snapshotRequestSchema, snapshotResponseSchema, type ActivityPublication, type ActivityReceipt, type FailedRequest, type HeartbeatRequest, type HeartbeatResponse, type PairRequest, type PairResponse, type RunResponse, type SnapshotRequest, type SnapshotResponse } from "@nf-hub/protocol";
 import { SESSION_METADATA_ROUTE, sessionMetadataPublicationSchema, sessionMetadataReceiptSchema, type SessionMetadataPublication, type SessionMetadataReceipt } from "@nf-hub/protocol";
 import { normalizeBaseUrl, type BoundCredential } from "./config";
 import { ConnectorError, assertActive } from "./errors";
@@ -14,7 +14,7 @@ export class CenterClient {
     this.trust = centerTrust(options.centerCaPem, options.centerCaSha256);
     if (this.trust.centerCaPem !== null && !this.baseUrl.startsWith("https://")) throw new ConnectorError("CONFIG_INVALID");
   }
-  private async post<T>(path: string, body: unknown, schema: Schema<T> | null, token: string | null, signal?: AbortSignal, options: { activity?: boolean; sessionMetadata?: boolean } = {}): Promise<T> {
+  private async post<T>(path: string, body: unknown, schema: Schema<T> | null, token: string | null, signal?: AbortSignal, options: { activity?: boolean; sessionMetadata?: boolean; heartbeat?: boolean } = {}): Promise<T> {
     assertActive(signal);
     const text = JSON.stringify(body);
     if (Buffer.byteLength(text, "utf8") > LIMITS.snapshotBytes) throw new ConnectorError("LIMIT_EXCEEDED");
@@ -34,6 +34,9 @@ export class CenterClient {
         // It never touches the base summary credential, and the caller caches it for this destination.
         if (options.activity === true && response.status === 404) throw new ConnectorError("ACTIVITY_UNSUPPORTED");
         if (options.sessionMetadata === true && response.status === 404) throw new ConnectorError("SESSION_METADATA_UNSUPPORTED");
+        if (options.heartbeat === true && (response.status === 404 || response.status === 405 || response.status === 501)) {
+          throw new ConnectorError("HEARTBEAT_UNSUPPORTED");
+        }
         if (token !== null && (response.status === 401 || response.status === 403)) throw new ConnectorError("AUTH_REJECTED", true);
         throw new ConnectorError(token === null ? "PAIRING_FAILED" : "HTTP_FAILED");
       }
@@ -113,5 +116,13 @@ export class CenterClient {
     const request = activityPublicationSchema.parse(input);
     if (request.generation !== credential.pairing.generation) throw new ConnectorError("RESPONSE_INVALID");
     return this.post(ACTIVITY_SNAPSHOT_ROUTE, request, activityReceiptSchema, credential.pairing.token, signal, { activity: true });
+  }
+  async heartbeat(credential: BoundCredential, input: HeartbeatRequest, signal?: AbortSignal): Promise<HeartbeatResponse> {
+    this.bound(credential);
+    const request = heartbeatRequestSchema.parse(input);
+    if (request.generation !== credential.pairing.generation) throw new ConnectorError("RESPONSE_INVALID");
+    const result = await this.post(HEARTBEAT_ROUTE, request, heartbeatResponseSchema, credential.pairing.token, signal, { heartbeat: true });
+    if (result.generation !== credential.pairing.generation) throw new ConnectorError("RESPONSE_INVALID");
+    return result;
   }
 }

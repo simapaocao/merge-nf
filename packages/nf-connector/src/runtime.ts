@@ -1,3 +1,4 @@
+import { releaseVersionSchema } from "@nf-hub/protocol";
 import { HOST_PROTOCOL, PLUGIN_ID, PLUGIN_VERSION } from "./constants";
 import { ConnectorController } from "./controller";
 import { ConnectorError, safeError } from "./errors";
@@ -9,9 +10,10 @@ export class PluginRuntime {
   private activated = false;
   private lifecycle = 0;
   private ready: Promise<void> = Promise.resolve();
+  private hostNfVersion: string | null = null;
   private readonly controller: ConnectorController;
   constructor(readonly host: StdioHostRpc, private readonly write: (message: RpcMessage, done?: () => void) => void, private readonly exit: () => void, controller?: ConnectorController) {
-    this.controller = controller ?? new ConnectorController(host);
+    this.controller = controller ?? new ConnectorController(host, { nfVersion: () => this.hostNfVersion });
   }
   hello(packageDigest?: string): void {
     this.write({ jsonrpc: "2.0", method: "hello", params: { pluginId: PLUGIN_ID, version: PLUGIN_VERSION, rpcProtocol: HOST_PROTOCOL, ...(packageDigest && /^(?:sha256:)?[a-f0-9]{64}$/i.test(packageDigest) ? { packageDigest } : {}), features: ["host_api.requests"] } });
@@ -27,8 +29,11 @@ export class PluginRuntime {
     try {
       if (message.method === "initialize") {
         if (this.initialized) return failure(-32600, "Already initialized");
-        const params = message.params as { pluginId?: unknown; protocol?: unknown; features?: unknown } | null;
+        const params = message.params as { pluginId?: unknown; protocol?: unknown; features?: unknown; hostVersion?: unknown; nfVersion?: unknown } | null;
         if (params?.pluginId !== PLUGIN_ID || params.protocol !== HOST_PROTOCOL || !Array.isArray(params.features) || !params.features.includes("host_api.requests")) return failure(-32602, "Incompatible host");
+        const rawVer = typeof params.nfVersion === "string" ? params.nfVersion : typeof params.hostVersion === "string" ? params.hostVersion : null;
+        const parsedVer = rawVer ? releaseVersionSchema.safeParse(rawVer) : null;
+        this.hostNfVersion = parsedVer?.success ? parsedVer.data : null;
         this.initialized = true; return reply({ initialized: true, protocol: HOST_PROTOCOL });
       }
       if (message.method === "shutdown") {

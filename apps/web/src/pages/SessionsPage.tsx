@@ -8,7 +8,7 @@ import {
   SessionFocusEmpty, SessionFocusToggle, SessionGroupSections, SessionKindBadge, SessionParentLabel, applyFilterPatch, clearGroupPatch, focusModePatch, groupCoverageText, groupEmptyText, listUnavailableDetail, readSessionViewMode, readState, resolveSessionView, saveSessionViewMode, sessionGroupLabel, sessionGroupsState, sessionListCountText, unavailableDetail, viewAllPatch,
   type SessionViewMode,
 } from '../components/SessionCards';
-import { initialFilters, useDebounce, useProjects, useSessionGroups, useSessions, type SessionFilters } from '../hooks/useData';
+import { initialFilters, useDebounce, useMinuteNow, useProjects, useSessionGroups, useSessions, type SessionFilters } from '../hooks/useData';
 import { absoluteTime, projectLabel, relativeTime, sessionKey, statusLabels } from '../lib/format';
 import { intentHash, navigate } from '../lib/navigation';
 
@@ -18,6 +18,7 @@ const groupOf = (filters: SessionFilters): SessionGroup | '' => filters.group ??
 /** 完整列表：保留原有搜索、筛选、分页与跳转；“查看更多”后按 group 精确分页。 */
 function SessionListView({ filters, instances, setFilters }: { filters: SessionFilters; instances: Instance[]; setFilters: (update: (value: SessionFilters) => SessionFilters) => void }) {
   const sessions = useSessions(filters);
+  const now = useMinuteNow();
   // Reuse the same bounded, epoch-fenced projection to describe coverage after drilling into the full list.
   const groupsQuery = useSessionGroups(filters);
   const group = groupOf(filters), section = group ? groupsQuery.data?.[group] : undefined;
@@ -51,7 +52,7 @@ function SessionListView({ filters, instances, setFilters }: { filters: SessionF
       return <tr key={sessionKey(row)} className={old ? 'snapshot-row' : ''} onClick={() => openSession(row)}><td><span className="instance-inline"><span className="instance-color" style={{ backgroundColor: instance?.color ?? '#71858a' }} />{instance?.alias ?? row.instanceId}</span>{old && <span className="old-label">旧快照</span>}</td>
         <td className="title-cell"><a href={intentHash({ view: 'workbench', instanceId: row.instanceId, sessionId: row.id })} onClick={event => event.stopPropagation()}>{row.title.trim() || '未命名会话'}</a><SessionKindBadge kind={row.kind} /><SessionParentLabel row={row} /></td>
         <td className="project-cell" title={row.projectId ?? undefined}>{projectLabel(row)}</td><td><SessionPill status={row.status} old={old} /></td>
-        <td title={absoluteTime(row.lastMessageAt ?? row.updatedAt)}>{relativeTime(row.lastMessageAt ?? row.updatedAt)}</td><td title={absoluteTime(row.lastSuccessAt)}><span>{relativeTime(row.lastSuccessAt)}</span>{old && <small>最后成功同步</small>}</td><td><Icon name="chevron" size={16} /></td></tr>;
+        <td title={absoluteTime(row.lastMessageAt ?? row.updatedAt)}>{relativeTime(row.lastMessageAt ?? row.updatedAt, now)}</td><td title={absoluteTime(row.lastSuccessAt)}><span>{relativeTime(row.lastSuccessAt, now)}</span>{old && <small>最后成功同步</small>}</td><td><Icon name="chevron" size={16} /></td></tr>;
     })}</tbody></table></div>}
     <div className="pagination"><span title={group ? coverageText : '当前筛选范围'}>{sessions.isFetching ? '正在更新…' : sessionListCountText(sessions.data?.total, group, section, filters.focus)}</span><div><label className="page-size">每页<select aria-label="每页条数" value={filters.pageSize} onChange={event => update({ pageSize: Number(event.target.value) })}><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option></select></label><button className="button secondary small" disabled={filters.page <= 1 || sessions.isFetching} onClick={() => setFilters(value => ({ ...value, page: value.page - 1 }))}>上一页</button><span>{filters.page} / {pages}</span><button className="button secondary small" disabled={filters.page >= pages || sessions.isFetching} onClick={() => setFilters(value => ({ ...value, page: value.page + 1 }))}>下一页</button></div></div>
   </>;
@@ -74,7 +75,7 @@ function SessionGroupsView({ filters, instances, setFilters }: { filters: Sessio
   </>;
 }
 
-export function SessionsPage({ instances, instanceId = '' }: { instances: Instance[]; instanceId?: string }) {
+export function SessionsPage({ instances, instanceId = '', centerUnknown = false, lastConfirmedAt = null }: { instances: Instance[]; instanceId?: string; centerUnknown?: boolean; lastConfirmedAt?: number | null }) {
   const [filters, setFilters] = useState<SessionFilters>({ ...initialFilters, instanceId });
   const [search, setSearch] = useState('');
   const [projectSearch, setProjectSearch] = useState('');
@@ -99,7 +100,7 @@ export function SessionsPage({ instances, instanceId = '' }: { instances: Instan
   };
 
   return <div className="page sessions-page"><div className="page-heading"><h1>全局会话</h1><button className="button secondary" onClick={refreshSessions}><Icon name="refresh" />刷新列表</button></div>
-    <OverviewCards />
+    <OverviewCards instances={instances} centerUnknown={centerUnknown} lastConfirmedAt={lastConfirmedAt} />
     <section className="panel sessions-panel"><div className="panel-heading"><div><h2>{filters.focus ? '需关注会话' : '已同步会话'}{group ? <span className="count-badge">{sessionGroupLabel(group, filters.focus).title}</span> : null}</h2></div><div className="panel-heading-tools"><SessionFocusToggle focus={filters.focus === true} onChange={focus => setFilters(value => ({ ...value, ...focusModePatch(focus) }))} /><div className="search-field"><Icon name="search" /><input aria-label="搜索会话标题" placeholder="搜索会话标题…" value={search} onChange={event => setSearch(event.target.value)} maxLength={256} />{search && <button type="button" className="icon-button search-clear" aria-label="清空搜索" onClick={() => setSearch('')}><Icon name="close" size={14} /></button>}</div>
       <div className="session-view-toggle" role="group" aria-label="会话展示方式"><button className={view === 'cards' ? 'active' : ''} aria-pressed={view === 'cards'} onClick={() => chooseMode('cards')}>卡片</button><button className={view === 'list' ? 'active' : ''} aria-pressed={view === 'list'} onClick={() => chooseMode('list')}>列表</button></div>
       <button type="button" className={`button secondary small mobile-filter-toggle${filtersOpen || activeFilterCount > 0 ? ' active' : ''}`} aria-expanded={filtersOpen} aria-controls="session-filters" onClick={() => setFiltersOpen(value => !value)}><Icon name="filter" size={14} /><span>筛选</span>{activeFilterCount > 0 && <span className="filter-count">{activeFilterCount}</span>}</button></div></div>

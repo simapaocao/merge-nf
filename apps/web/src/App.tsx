@@ -8,7 +8,7 @@ import { useAppearance } from './hooks/useAppearance';
 import { useAppState } from './hooks/useAppState';
 import { useChanges, useInstanceActivity, useInstances } from './hooks/useData';
 import { useTabActivity } from './hooks/useTabActivity';
-import { connectionLabel, countLabel, sortedInstances } from './lib/format';
+import { countLabel, presentInstanceStatus, sortedInstances } from './lib/format';
 import { intentHash, navigate, parseIntent, type View } from './lib/navigation';
 import {
   clearSplitLayout, defaultSplitState, focusOrAssignInstance, readSplitLayout, reconcileSplit,
@@ -36,14 +36,17 @@ export function PageNavigation({ view, onChange }: { view: View; onChange: (view
     <HeaderMenu label="页面导航" icon={<Icon name="menu" size={18} />} className="mobile-navigation"><div className="menu-heading">页面导航</div>{navigation.map(item => <button data-close-menu key={item.view} className={`menu-item ${view === item.view ? 'selected' : ''}`} aria-current={view === item.view ? 'page' : undefined} onClick={() => onChange(item.view)}><Icon name={item.icon} size={17} />{item.label}</button>)}</HeaderMenu></>;
 }
 
-export function Sidebar({ instances, selectedId, view, open, mobile, panelRef, close, count }: { instances: Instance[]; selectedId?: string; view: View; open: boolean; mobile: boolean; panelRef?: RefObject<HTMLElement | null>; close: () => void; count: string }) {
+export function Sidebar({ instances, selectedId, view, open, mobile, panelRef, close, count, centerUnknown = false }: { instances: Instance[]; selectedId?: string; view: View; open: boolean; mobile: boolean; panelRef?: RefObject<HTMLElement | null>; close: () => void; count: string; centerUnknown?: boolean }) {
   // Choosing an instance always means "open this NF in the workbench", never a silent filter change.
   const choose = (target: View, instanceId?: string) => { navigate({ view: target, instanceId }); if (mobile) close(); };
   return <aside id="instance-sidebar" ref={panelRef} className="sidebar" hidden={!open} aria-label="实例列表" role={mobile ? 'dialog' : undefined} aria-modal={mobile ? true : undefined} tabIndex={-1}>
     <div className="sidebar-heading"><span>工作空间 <b>{count}</b></span>{mobile && <button className="icon-button" aria-label="关闭实例列表" onClick={close}><Icon name="close" size={17} /></button>}</div>
     <button className={`sidebar-all ${view === 'sessions' && !selectedId ? 'selected' : ''}`} onClick={() => choose('sessions')}><Icon name="grid" size={17} /><span>全部实例</span></button>
     <div className="sidebar-section-label">我的实例</div>
-    <div className="sidebar-instances">{instances.map(item => <button key={item.id} className={`sidebar-instance ${item.id === selectedId ? 'selected' : ''}`} onClick={() => choose('workbench', item.id)} title={`${item.alias} · ${item.group || '未分组'} · ${connectionLabel(item)}`}><span className="sidebar-avatar" style={{ color: item.color, backgroundColor: `${item.color}16` }}>{item.alias.slice(0, 1)}</span><span className="sidebar-instance-copy"><strong>{item.alias}</strong><small>{item.group || connectionLabel(item)}</small></span><span className={`tiny-dot ${item.connection === 'connected' && item.freshness === 'fresh' ? 'online' : ''}`} />{item.favorite && <span className="sr-only">已收藏</span>}</button>)}</div>
+    <div className="sidebar-instances">{instances.map(item => {
+      const status = presentInstanceStatus(item, { centerUnknown });
+      return <button key={item.id} className={`sidebar-instance ${item.id === selectedId ? 'selected' : ''}`} onClick={() => choose('workbench', item.id)} title={`${item.alias} · ${item.group || '未分组'} · ${status.label}`}><span className="sidebar-avatar" style={{ color: item.color, backgroundColor: `${item.color}16` }}>{item.alias.slice(0, 1)}</span><span className="sidebar-instance-copy"><strong>{item.alias}</strong><small>{item.group || status.label}</small></span><span className={`tiny-dot ${status.online ? 'online' : ''}`} />{item.favorite && <span className="sr-only">已收藏</span>}</button>;
+    })}</div>
     <button className="sidebar-add" onClick={() => choose('connections')}><Icon name="plus" size={16} />管理实例连接</button>
   </aside>;
 }
@@ -67,7 +70,7 @@ function Dashboard() {
   const instancesQuery = useInstances();
   const instances = useMemo(() => sortedInstances(instancesQuery.data?.items ?? []), [instancesQuery.data]);
   const activityQuery = useInstanceActivity();
-  const changesError = useChanges();
+  const changes = useChanges();
   // isSuccess alone is not proof of a verified snapshot: a fenced read leaves data undefined.
   const verified = instancesQuery.isSuccess && !!instancesQuery.data;
   const validIds = useMemo(() => (verified ? new Set(instances.map(item => item.id)) : null), [verified, instances]);
@@ -89,7 +92,7 @@ function Dashboard() {
     setSplit(value => reconcileSplit(value, tabs.state.openIds, tabs.state.activeId));
   }, [verified, tabs.hydrated, splitHydrated, tabs.state.openIds, tabs.state.activeId]);
   // Keep only logical ids across unverified reads; no old private labels or counts are rendered.
-  const activity = useTabActivity(instances, verified ? activityQuery.data?.items : undefined, verified);
+  const activity = useTabActivity(instances, verified ? activityQuery.data?.items : undefined, verified, changes.centerUnknown);
   const open = mobile ? drawer : sidebar;
   const closeDrawer = useCallback(() => setDrawer(false), []);
   const selectedId = intent.view === 'workbench' ? intent.instanceId ?? null : null;
@@ -205,17 +208,17 @@ function Dashboard() {
       <a href={intentHash({ view: 'sessions' })} className="brand" title="多 NF 工作台"><span className="brand-mark">NF</span><span className="brand-copy">多 NF 工作台</span></a>
       <PageNavigation view={intent.view} onChange={updateView} />
       {tabs.state.openIds.length > 0 && <button type="button" className={`icon-button mobile-tabs-toggle${!tabsCollapsed ? ' active' : ''}`} aria-expanded={!tabsCollapsed} aria-controls="instance-tablist" aria-label={tabsCollapsed ? `展开已打开的 ${tabs.state.openIds.length} 个实例标签` : '隐藏实例标签栏'} title={tabsCollapsed ? '展开实例标签栏' : '隐藏实例标签栏'} onClick={() => setTabsCollapsed(value => !value)}><span className="mobile-tabs-count">{tabs.state.openIds.length}</span></button>}
-      <InstanceTabBar state={tabs.state} instances={instances} selectedId={selectedId} mountedIds={mountedSet} activityFor={activity.activityFor} lastSuccessFor={activity.lastSuccessFor} onActivate={activateTab} onClose={closeTab} onCloseAll={closeAllTabs} onReorder={tabs.reorder} splitIds={splitIds} onDragTabChange={setDraggingTabId} collapsed={tabsCollapsed} onToggleCollapsed={() => setTabsCollapsed(value => !value)} />
+      <InstanceTabBar state={tabs.state} instances={instances} selectedId={selectedId} mountedIds={mountedSet} activityFor={activity.activityFor} lastSuccessFor={activity.lastSuccessFor} onActivate={activateTab} onClose={closeTab} onCloseAll={closeAllTabs} onReorder={tabs.reorder} splitIds={splitIds} onDragTabChange={setDraggingTabId} collapsed={tabsCollapsed} onToggleCollapsed={() => setTabsCollapsed(value => !value)} centerUnknown={changes.centerUnknown} lastConfirmedAt={changes.lastConfirmedAt} />
       <div className="header-workbench-slot" ref={setWorkbenchSlot} hidden={intent.view !== 'workbench'} />
       <div className="header-end"><AppearanceMenu /><HeaderMenu label="账户菜单" icon={<Icon name="user" size={17} />} className="account-menu"><div className="menu-heading">{auth?.username}</div><button className="menu-item" data-close-menu disabled={signingOut} onClick={() => { void logout(); }}><Icon name="logout" size={17} />{signingOut ? '正在退出…' : '退出登录'}</button></HeaderMenu></div>
     </header>
     <div className="app-body">
       {mobile && drawer && <button className="sidebar-backdrop" aria-label="关闭实例列表遮罩" tabIndex={-1} onClick={closeDrawer} />}
-      <Sidebar instances={instances} selectedId={intent.instanceId} view={intent.view} open={open} mobile={mobile} panelRef={sidebarPanel} close={closeDrawer} count={countLabel(instancesQuery.data ? instances.length : null)} />
+      <Sidebar instances={instances} selectedId={intent.instanceId} view={intent.view} open={open} mobile={mobile} panelRef={sidebarPanel} close={closeDrawer} count={countLabel(instancesQuery.data ? instances.length : null)} centerUnknown={changes.centerUnknown} />
       <main id="main-content" className={`main-content ${intent.view === 'workbench' ? 'workbench-active' : ''}`} tabIndex={-1}>
-        <div className="global-notices"><ErrorBanner error={instancesQuery.error} retry={() => { void instancesQuery.refetch(); }} /><ErrorBanner error={changesError} /><ErrorBanner error={logoutError} /></div>
-        {intent.view === 'sessions' && <SessionsPage key={revision} instances={instances} instanceId={intent.instanceId} />}
-        {intent.view === 'connections' && <ConnectionsPage instances={instances} loading={instancesQuery.isPending} unavailable={instancesQuery.isError && !instancesQuery.data} />}
+        <div className="global-notices"><ErrorBanner error={instancesQuery.error} retry={() => { void instancesQuery.refetch(); }} /><ErrorBanner error={changes.error} retry={changes.retry} /><ErrorBanner error={logoutError} /></div>
+        {intent.view === 'sessions' && <SessionsPage key={revision} instances={instances} instanceId={intent.instanceId} centerUnknown={changes.centerUnknown} lastConfirmedAt={changes.lastConfirmedAt} />}
+        {intent.view === 'connections' && <ConnectionsPage instances={instances} loading={instancesQuery.isPending} unavailable={instancesQuery.isError && !instancesQuery.data} centerUnknown={changes.centerUnknown} lastConfirmedAt={changes.lastConfirmedAt} />}
         <WorkbenchPage key={serverEpoch ?? 'pending'} instances={instances} loaded={verified && tabs.hydrated} intent={intent} visible={intent.view === 'workbench'} toolbarTarget={workbenchSlot} openIds={tabs.state.openIds} onMountedChange={setMountedIds} split={split} onSplitChange={applySplit} onSelectSplitMode={selectSplitMode} onFocusPane={focusPane} draggingTabId={draggingTabId} onDragTabChange={setDraggingTabId} />
       </main>
     </div>

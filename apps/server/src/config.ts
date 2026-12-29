@@ -32,7 +32,24 @@ export function readConfig(env: Env = process.env) {
   const gateway = gatewayPath && gatewayDomain
     ? { configPath: resolve(gatewayPath), baseDomain: gatewayDomain, probeUrl: gatewayProbe }
     : null;
-  return { publicUrl: url, bindHost, port, devHttp, certFile, keyFile, proxyIp, databasePath: databasePath(env), webDist: resolve(env.WEB_DIST || 'apps/web/dist'), gateway };
+  const pluginAssetsDir = resolve(env.PLUGIN_ASSETS_DIR || 'packages/nf-connector/dist');
+  const pluginDownloadUrl = env.PLUGIN_DOWNLOAD_URL?.trim() || null;
+  const pluginDownloadVersion = env.PLUGIN_DOWNLOAD_VERSION?.trim() || null;
+  return {
+    publicUrl: url,
+    bindHost,
+    port,
+    devHttp,
+    certFile,
+    keyFile,
+    proxyIp,
+    databasePath: databasePath(env),
+    webDist: resolve(env.WEB_DIST || 'apps/web/dist'),
+    pluginAssetsDir,
+    pluginDownloadUrl,
+    pluginDownloadVersion,
+    gateway,
+  };
 }
 export type Config = ReturnType<typeof readConfig>;
 export function allowedPeer(config: Config, rawPeer: string | undefined): boolean {

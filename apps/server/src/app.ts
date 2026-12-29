@@ -5,10 +5,12 @@ import { connectorRoutes } from './connector-routes';
 import { Fault, fail } from './errors';
 import type { HttpEnv } from './http-types';
 import { Admission } from './limits';
+import { reconcileGatewayJournal } from './gateway';
 import { staticRoutes } from './static';
 import { webRoutes } from './web-routes';
 
 export function createApp(db: Database, config: Config, clock: ()=>number = Date.now) {
+  reconcileGatewayJournal(db, config, clock());
   const app = new Hono<HttpEnv>(), deps = {db,config,clock,admission:new Admission(clock)};
   app.use('*', async (c,next) => {
     c.header('Cache-Control','no-store'); c.header('X-Content-Type-Options','nosniff');

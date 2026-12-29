@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { LIMITS, type Summary } from '@nf-hub/protocol';
 import { openDatabase } from '../src/db';
 import { instanceRecord } from '../src/instances';
+import { Fault } from '../src/errors';
 import { Admission, readJson } from '../src/limits';
 import { acceptSnapshot } from '../src/sync';
 import { BASE, makeActor, packet, run, summary } from './fixture';
@@ -34,4 +35,17 @@ test('单实例明确支持10000行，第10001项拒绝而不是截断',async()=
     await expect(acceptSnapshot(db,a.hash,next.runId,{...data,runId:next.runId,summaries:[...items,summary('extra')]},()=>BASE+1)).rejects.toMatchObject({code:'TOO_LARGE'});
     expect(instanceRecord(db,a.id).sessionCount).toBe(LIMITS.summaries);
   } finally { db.close(); }
+});
+test('请求体中途断流转换为 400 INVALID_INPUT，不泄漏原始异常触发 500',async()=>{
+  let step=0;
+  const stream=new ReadableStream<Uint8Array>({
+    pull(controller){
+      if(step++===0){controller.enqueue(new TextEncoder().encode('{"partial":'));return;}
+      controller.error(new Error('peer reset'));
+    },
+  });
+  const req=new Request('https://hub.example.invalid/',{method:'POST',body:stream,headers:{'content-type':'application/json'}});
+  const rejection=await readJson(req).catch(err=>err);
+  expect(rejection).toBeInstanceOf(Fault);
+  expect(rejection).toMatchObject({status:400,code:'INVALID_INPUT'});
 });

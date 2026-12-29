@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import type { Instance } from '@nf-hub/protocol';
 import { HeaderMenu } from './Common';
 import { Icon } from './Icon';
-import { connectionLabel } from '../lib/format';
+import { absoluteTime, presentInstanceStatus } from '../lib/format';
 import { keyboardTarget, nextActiveOnClose, type TabsState } from '../lib/tabs';
-import { countBadge, tabCountsTitle, tabUnavailableStatus, COUNT_SCOPE_HINT, SCOPE_HINT, type TabActivityView } from '../lib/tabActivity';
+import { countBadge, tabCountsTitle, COUNT_SCOPE_HINT, SCOPE_HINT, type TabActivityView } from '../lib/tabActivity';
 
 export const INSTANCE_DRAG_MIME = 'application/x-nf-instance-id';
 const domId = (prefix: string, instanceId: string) => `${prefix}-${instanceId.replace(/[^A-Za-z0-9_-]/g, '_')}`;
@@ -28,7 +28,7 @@ export function revealHorizontalTab(
  * Opened instance tabs. A tab is a view of one NF: closing it never stops an NF, deletes an
  * instance or revokes a pairing. Tabs beyond the frame capacity stay listed but dormant.
  */
-export function InstanceTabBar({ state, instances, selectedId, mountedIds, activityFor, lastSuccessFor, onActivate, onClose, onCloseAll, collapsed, onToggleCollapsed, onReorder, splitIds, onDragTabChange }: {
+export function InstanceTabBar({ state, instances, selectedId, mountedIds, activityFor, lastSuccessFor, onActivate, onClose, onCloseAll, collapsed, onToggleCollapsed, onReorder, splitIds, onDragTabChange, centerUnknown = false, lastConfirmedAt = null }: {
   state: TabsState;
   instances: readonly Instance[];
   selectedId: string | null;
@@ -44,6 +44,8 @@ export function InstanceTabBar({ state, instances, selectedId, mountedIds, activ
   onReorder?: (fromId: string, toId: string, position: 'before' | 'after') => void;
   splitIds?: ReadonlySet<string>;
   onDragTabChange?: (instanceId: string | null) => void;
+  centerUnknown?: boolean;
+  lastConfirmedAt?: number | null;
 }) {
   const byId = useMemo(() => new Map(instances.map(item => [item.id, item])), [instances]);
   const tabs = useRef(new Map<string, HTMLButtonElement>());
@@ -64,19 +66,21 @@ export function InstanceTabBar({ state, instances, selectedId, mountedIds, activ
     const active = instanceId === selectedId;
     const inSplit = !active && !!splitIds?.has(instanceId);
     const revoked = instance.connection === 'revoked';
+    const status = presentInstanceStatus(instance, { centerUnknown });
     // The active tab is loading or live; only an inactive tab outside the kept frames is asleep.
     const dormant = !revoked && !active && !inSplit && mountedIds !== null && !mountedIds.has(instanceId);
     return [{
       instanceId, alias: instance.alias, active, inSplit, revoked, dormant, activity,
-      connection: connectionLabel(instance), online: instance.connection === 'connected' && instance.freshness === 'fresh',
+      connection: status.label, online: status.online,
       attention: activity.attention.supported && activity.attention.count === 0 ? null
         : activity.attention.supported && activity.attention.count !== null && activity.attention.count > 0 ? countBadge(activity.attention.count)
           : { text: '?', muted: true },
       running: countBadge(activity.running),
-      unavailable: tabUnavailableStatus(instance),
+      unavailable: status.tabUnavailableLabel,
       title: [
         `${instance.alias} · ${instance.browserBaseUrl}`,
         revoked ? '授权已撤销' : inSplit ? '分屏显示中' : dormant ? '休眠后重载，未发输入不保留' : '',
+        centerUnknown && lastConfirmedAt !== null ? `中心状态未知 · 上次确认：${absoluteTime(lastConfirmedAt)}` : '',
         tabCountsTitle(activity, synced),
       ].filter(Boolean).join('\n'),
     }];

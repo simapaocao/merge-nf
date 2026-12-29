@@ -34,8 +34,8 @@ export function claim(db: Database, raw: unknown, now: number): PairResponse {
     const {instanceId,generation} = pairing, token = secret(32);
     db.query('DELETE FROM pairings WHERE codeHash=?').run(codeHash);
     db.query('INSERT INTO connector_credentials VALUES(?,?,?)').run(digest(token),instanceId,generation);
-    db.query("UPDATE instances SET authState='active',scopeJson=?,lastContactAt=?,connectorVersion=?,nfVersion=?,capabilitiesJson=? WHERE id=?")
-      .run(JSON.stringify(request.scope),now,request.connectorVersion,request.nfVersion ?? null,JSON.stringify(request.capabilities),instanceId);
+    db.query("UPDATE instances SET authState='active',scopeJson=?,lastContactAt=?,connectorVersion=?,connectorVersionSource='pairing',connectorVersionReportedAt=?,nfVersion=?,nfVersionReportedAt=?,capabilitiesJson=? WHERE id=?")
+      .run(JSON.stringify(request.scope),now,request.connectorVersion,now,request.nfVersion ?? null,request.nfVersion ? now : null,JSON.stringify(request.capabilities),instanceId);
     changed(db); audit(db,now,'connector.claim',instanceId); return {protocolVersion:PROTOCOL_VERSION,instanceId,generation,token};
   }).immediate();
 }
@@ -47,7 +47,7 @@ export function revoke(db: Database, id: string, now: number) {
       db.query('DELETE FROM pairings WHERE instanceId=?').run(id);
       db.query('DELETE FROM sync_runs WHERE instanceId=?').run(id);
       db.query('DELETE FROM session_summaries WHERE instanceId=?').run(id);
-      db.query(`UPDATE instances SET authState='revoked',generation=generation+1,scopeJson=NULL,lastContactAt=NULL,lastSuccessAt=NULL,lastError=NULL,sessionCount=NULL,snapshotHash=NULL,connectorVersion=NULL,nfVersion=NULL,capabilitiesJson=NULL WHERE id=?`).run(id);
+      db.query(`UPDATE instances SET authState='revoked',generation=generation+1,scopeJson=NULL,lastContactAt=NULL,lastSuccessAt=NULL,lastError=NULL,sessionCount=NULL,snapshotHash=NULL,connectorVersion=NULL,connectorVersionSource=NULL,connectorVersionReportedAt=NULL,nfVersion=NULL,nfVersionReportedAt=NULL,capabilitiesJson=NULL WHERE id=?`).run(id);
       changed(db); audit(db,now,'connector.revoke',id);
     }
     return instanceDto(instanceRecord(db,id),now);

@@ -1,6 +1,20 @@
 import { describe, expect, test } from 'bun:test';
 import type { Instance } from '@nf-hub/protocol';
-import { connectionLabel, countLabel, emptySessionMessage, projectLabel, relativeTime, scopeLabel, sessionKey, sortedInstances, statusLabels } from '../src/lib/format';
+import {
+  connectionLabel,
+  connectorVersionLabel,
+  countLabel,
+  embedStatusLabel,
+  emptySessionMessage,
+  nfVersionLabel,
+  presentInstanceStatus,
+  projectLabel,
+  relativeTime,
+  scopeLabel,
+  sessionKey,
+  sortedInstances,
+  statusLabels,
+} from '../src/lib/format';
 
 describe('中文摘要展示', () => {
   test('null 未同步不冒充明确空快照', () => {
@@ -23,12 +37,39 @@ describe('中文摘要展示', () => {
     expect(sessionKey({ instanceId: 'a', id: 'same' })).not.toBe(sessionKey({ instanceId: 'b', id: 'same' }));
     expect(sessionKey({ instanceId: 'a|b', id: 'c' })).not.toBe(sessionKey({ instanceId: 'a', id: 'b|c' }));
   });
-  test('联络与完整同步不混淆，失联不宣称主机停机', () => {
+  test('联络与完整同步不混淆，失联不宣称主机停机，且统一优先级覆盖未知中心状态与版本/嵌入标签', () => {
+    expect(connectionLabel({ connection: 'unpaired', freshness: 'never', lastError: null })).toBe('未配对');
     expect(connectionLabel({ connection: 'connected', freshness: 'never', lastError: null })).toBe('等待首次同步');
-    expect(connectionLabel({ connection: 'connected', freshness: 'stale', lastError: null })).toBe('数据过期');
+    expect(connectionLabel({ connection: 'connected', freshness: 'never', lastError: 'QUERY_FAILED' })).toBe('同步失败');
+    expect(connectionLabel({ connection: 'connected', freshness: 'stale', lastError: null })).toBe('摘要已过期');
     expect(connectionLabel({ connection: 'connected', freshness: 'fresh', lastError: 'QUERY_FAILED' })).toBe('同步失败');
-    expect(connectionLabel({ connection: 'lost', freshness: 'stale', lastError: null })).toBe('上报失联');
-    expect(connectionLabel({ connection: 'revoked', freshness: 'never', lastError: null })).toBe('已撤销');
+    expect(connectionLabel({ connection: 'lost', freshness: 'stale', lastError: 'QUERY_FAILED' })).toBe('上报失联');
+    expect(connectionLabel({ connection: 'revoked', freshness: 'never', lastError: null }, { centerUnknown: true })).toBe('已撤销');
+    expect(connectionLabel({ connection: 'connected', freshness: 'fresh', lastError: null }, { centerUnknown: true })).toBe('中心状态未知');
+
+    // U1: fresh snapshot + sync error OR first-sync error never sets online=true or allowLiveCounts=true
+    expect(presentInstanceStatus({ connection: 'connected', freshness: 'fresh', lastError: 'QUERY_FAILED' })).toMatchObject({
+      label: '同步失败',
+      tabUnavailableLabel: '同步失败',
+      tone: 'warning',
+      online: false,
+      allowLiveCounts: false,
+    });
+    expect(presentInstanceStatus({ connection: 'connected', freshness: 'fresh', lastError: null })).toMatchObject({
+      label: '数据有效',
+      tone: 'good',
+      online: true,
+      allowLiveCounts: true,
+    });
+
+    // R3 & V1 labels
+    expect(embedStatusLabel({ embedStatus: 'verified', embedVerificationBasis: 'legacy' })).toBe('历史验证，待复核');
+    expect(embedStatusLabel({ embedStatus: 'verified', embedVerificationBasis: 'current' })).toBe('已人工验证');
+    expect(connectorVersionLabel({ connectorVersion: '0.1.2', connectorVersionSource: 'pairing' })).toBe('配对时插件版本 0.1.2');
+    expect(connectorVersionLabel({ connectorVersion: '0.1.4', connectorVersionSource: 'heartbeat' })).toBe('插件 0.1.4');
+    expect(connectorVersionLabel({ connectorVersion: null, connectorVersionSource: null })).toBe('插件 未上报');
+    expect(nfVersionLabel({ nfVersion: null })).toBe('NF 未上报');
+    expect(nfVersionLabel({ nfVersion: '0.9.15' })).toBe('NF 0.9.15');
   });
   test('范围默认 none，独立选择与归档明确展示', () => {
     expect(scopeLabel({ mode: 'none', includeArchived: false })).toBe('未发布（范围为空）');

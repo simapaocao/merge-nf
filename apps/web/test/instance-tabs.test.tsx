@@ -306,10 +306,11 @@ describe('标签栏语义与未知数据', () => {
     expect(html.match(/tabindex="0"/g)).toHaveLength(1);
     expect(html).toContain('aria-controls="workbench-panel"');
   });
-  test('运行数按新鲜摘要显示，失联实例显示短状态，未知待处理显示低强调问号', () => {
+  test('运行数按新鲜摘要显示，失联实例显示上报失联（不写离线），未知待处理显示低强调问号', () => {
     const html = render();
     expect(html).toContain('运行 2 个会话');
-    expect(html).toContain('class="tab-status" title="离线">离线');
+    expect(html).toContain('class="tab-status" title="上报失联">上报失联');
+    expect(html).not.toContain('>离线<');
     expect(html).toContain('class="tab-badge muted" aria-label="待处理状态未同步" title="待处理状态未同步"');
     expect(html).toContain('待处理</span>?');
     expect(html).not.toContain('运行会话数未知');
@@ -329,18 +330,30 @@ describe('标签栏语义与未知数据', () => {
       expect(html).toContain('运行 7 个会话');
     }
   });
-  test('无可信运行数时按真实实例字段显示短状态，不伪造零', () => {
-    const cases: Array<[Partial<Instance>, string]> = [
+  test('无可信运行数时按真实实例字段显示统一短状态，不伪造零，同步失败与中心状态未知均不亮绿点', () => {
+    const cases: Array<[Partial<Instance>, string, boolean?]> = [
       [{ connection: 'unpaired', freshness: 'never' }, '未配对'],
       [{ connection: 'revoked', freshness: 'stale' }, '已撤销'],
-      [{ connection: 'lost', freshness: 'stale' }, '离线'],
-      [{ freshness: 'stale' }, '数据过期'],
-      [{ freshness: 'never' }, '未同步'],
+      [{ connection: 'lost', freshness: 'stale' }, '上报失联'],
+      [{ freshness: 'never', lastError: 'QUERY_FAILED' }, '同步失败'],
+      [{ freshness: 'fresh', lastError: 'QUERY_FAILED' }, '同步失败'],
+      [{ freshness: 'stale' }, '摘要已过期'],
+      [{ freshness: 'never' }, '等待首次同步'],
+      [{ freshness: 'fresh' }, '中心状态未知', true],
       [{ freshness: 'fresh' }, '暂无数据'],
     ];
-    for (const [patch, label] of cases) {
-      const html = render({ instances: [instance('a', patch)], state: { openIds: ['a'], activeId: 'a' }, activityFor: () => unknownActivity });
+    for (const [patch, label, unknownCenter] of cases) {
+      const html = render({
+        instances: [instance('a', patch)],
+        state: { openIds: ['a'], activeId: 'a' },
+        activityFor: () => unknownActivity,
+        centerUnknown: unknownCenter ?? false,
+        lastConfirmedAt: unknownCenter ? 1_750_000_000_000 : null,
+      });
       expect(html).toContain(`class="tab-status" title="${label}">${label}`);
+      if (label !== '暂无数据') {
+        expect(html).not.toContain('tiny-dot online');
+      }
       expect(html).toContain('待处理状态未同步');
       expect(html).toContain('待处理</span>?');
       expect(html).not.toContain('运行 0');

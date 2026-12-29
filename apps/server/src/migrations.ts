@@ -80,14 +80,50 @@ BEGIN
   DELETE FROM session_metadata_items WHERE instanceId=NEW.id;
   DELETE FROM session_metadata_snapshots WHERE instanceId=NEW.id;
 END;
-`];
+`, (db: Database) => {
+  const existingCols = new Set(
+    db.query<{ name: string }, []>('PRAGMA table_info(instances)').all().map(c => c.name),
+  );
+  if (!existingCols.has('verifiedTargetFingerprint')) {
+    db.exec('ALTER TABLE instances ADD COLUMN verifiedTargetFingerprint TEXT;');
+  }
+  if (!existingCols.has('connectorVersionSource')) {
+    db.exec("ALTER TABLE instances ADD COLUMN connectorVersionSource TEXT CHECK(connectorVersionSource IS NULL OR connectorVersionSource IN ('pairing','heartbeat'));");
+  }
+  if (!existingCols.has('connectorVersionReportedAt')) {
+    db.exec('ALTER TABLE instances ADD COLUMN connectorVersionReportedAt INTEGER;');
+  }
+  if (!existingCols.has('nfVersionReportedAt')) {
+    db.exec('ALTER TABLE instances ADD COLUMN nfVersionReportedAt INTEGER;');
+  }
+  db.exec(`
+    UPDATE instances SET connectorVersionSource='pairing' WHERE connectorVersion IS NOT NULL AND connectorVersionSource IS NULL;
+    CREATE TABLE IF NOT EXISTS gateway_route_journal(
+      opId TEXT PRIMARY KEY,
+      subdomain TEXT NOT NULL,
+      instanceId TEXT,
+      createdAt INTEGER NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('prepared','needs_recovery')),
+      beforeExists INTEGER NOT NULL CHECK(beforeExists IN (0,1)),
+      beforeRouteJson TEXT,
+      beforeRouteDigest TEXT NOT NULL,
+      afterExists INTEGER NOT NULL CHECK(afterExists IN (0,1)),
+      afterRouteJson TEXT,
+      afterRouteDigest TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS gateway_route_journal_state ON gateway_route_journal(state, createdAt);
+  `);
+}];
 export const SCHEMA_VERSION = migrations.length;
 export function migrate(db: Database) {
   db.transaction(() => {
     const { user_version: current } = db.query<{user_version:number}, []>('PRAGMA user_version').get()!;
     if (current > SCHEMA_VERSION) throw new Error('Unsupported newer database schema');
     for (let i = current; i < migrations.length; i++) {
-      db.exec(migrations[i]!); db.exec(`PRAGMA user_version=${i + 1}`);
+      const step = migrations[i]!;
+      if (typeof step === 'string') db.exec(step);
+      else step(db);
+      db.exec(`PRAGMA user_version=${i + 1}`);
     }
   }).immediate();
 }
