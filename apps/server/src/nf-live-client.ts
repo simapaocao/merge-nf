@@ -449,7 +449,9 @@ export function nfRequest<T = unknown>(
     };
     if (u.protocol === 'https:') {
       reqOpts.rejectUnauthorized = true;
-      reqOpts.servername = (hostHeader.split(':')[0] || bareHost).replace(/^\[|\]$/g, '');
+      reqOpts.servername = target.upstreamHostHeader
+        ? (target.upstreamHostHeader.split(':')[0] || bareHost).replace(/^\[|\]$/g, '')
+        : (isIP(bareHost) ? undefined : bareHost);
       if (target.tlsMode === 'pinned' && target.tlsCaPem) {
         reqOpts.ca = target.tlsCaPem;
       }
